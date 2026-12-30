@@ -7,6 +7,7 @@ import { FiArrowLeft, FiUser, FiLock, FiMoon, FiSun, FiBell, FiSave, FiCheck, Fi
 import dynamic from 'next/dynamic';
 const AvatarPicker = dynamic(() => import('../../components/AvatarPicker'), { ssr: false });
 import { useAuth } from '../../hooks/useAuth';
+import PushSettings from '../../components/PushSettings';
 import api from '../../services/api';
 import toast from 'react-hot-toast';
 import BlockedUsersTab from '../../components/BlockedUsersTab';
@@ -732,6 +733,7 @@ export default function SettingsPage() {
                                 <button onClick={handleSaveProfile} className="mt-6 flex items-center gap-2 px-6 py-2.5 bg-indigo-500 text-white rounded-xl text-sm font-semibold hover:bg-indigo-600 transition-colors shadow-lg shadow-indigo-500/20">
                                     {saved ? <><FiCheck className="w-4 h-4" /> Saved!</> : <><FiSave className="w-4 h-4" /> Save Notifications</>}
                                 </button>
+                                <PushSettings />
                             </motion.div>
                         )}
 

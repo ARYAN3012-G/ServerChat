@@ -2,9 +2,11 @@
 
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FiSettings, FiUsers, FiEdit2, FiLink, FiAlertTriangle, FiX, FiCopy, FiCheck, FiChevronDown, FiTrash2, FiShield, FiStar, FiLogOut, FiArrowRight, FiInbox, FiCheckCircle, FiXCircle, FiMusic, FiGlobe, FiLock } from 'react-icons/fi';
+import { FiSettings, FiUsers, FiEdit2, FiLink, FiAlertTriangle, FiX, FiCopy, FiCheck, FiChevronDown, FiTrash2, FiShield, FiStar, FiLogOut, FiArrowRight, FiInbox, FiCheckCircle, FiXCircle, FiMusic, FiGlobe, FiLock, FiHash, FiSmile, FiSlash, FiList } from 'react-icons/fi';
 import api from '../services/api';
 import toast from 'react-hot-toast';
+import { ChannelsTab, EmojiTab, BansTab, AuditTab, InviteManager, MemberModActions } from './ServerAdminTabs';
+import { outranks, atLeast } from '../utils/chat';
 
 const TABS = [
     { id: 'overview', label: 'Overview', icon: FiSettings },
@@ -12,6 +14,10 @@ const TABS = [
     { id: 'requests', label: 'Requests', icon: FiInbox },
     { id: 'nicknames', label: 'Nicknames', icon: FiEdit2 },
     { id: 'invites', label: 'Invites', icon: FiLink },
+    { id: 'channels', label: 'Channels', icon: FiHash, min: 'admin' },
+    { id: 'emoji', label: 'Emoji', icon: FiSmile, min: 'admin' },
+    { id: 'bans', label: 'Bans', icon: FiSlash, min: 'admin' },
+    { id: 'audit', label: 'Audit Log', icon: FiList, min: 'moderator' },
     { id: 'danger', label: 'Danger Zone', icon: FiAlertTriangle },
 ];
 
@@ -287,8 +293,12 @@ export default function ServerSettingsModal({ server, user, onClose, onServerUpd
                                 <p className="text-sm font-medium text-white truncate">{m.nickname || m.user?.username || 'User'}</p>
                                 <p className={`text-[10px] font-medium ${ROLE_COLORS[m.role]}`}>{ROLE_LABELS[m.role]}</p>
                             </div>
-                            {/* Role + Kick controls (only for admin/owner, not for self or owner target) */}
-                            {isAdmin && m.user?._id !== user?._id && m.role !== 'owner' && (
+                            {/* Timeout / ban (moderators and up, only on lower ranks) */}
+                            {m.user?._id !== user?._id && (
+                                <MemberModActions server={server} member={m} myRole={myRole} onServerUpdate={onServerUpdate} />
+                            )}
+                            {/* Role + Kick controls (only for admin/owner, only on lower ranks) */}
+                            {isAdmin && m.user?._id !== user?._id && outranks(myRole, m.role) && (
                                 <div className="flex items-center gap-1 flex-shrink-0">
                                     <div className="relative">
                                         <button onClick={() => setRoleDropdownUser(roleDropdownUser === m.user?._id ? null : m.user?._id)}
@@ -304,7 +314,7 @@ export default function ServerSettingsModal({ server, user, onClose, onServerUpd
                                                         <FiX className="w-3 h-3" />
                                                     </button>
                                                 </div>
-                                                {['admin', 'moderator', 'member'].map(r => (
+                                                {['admin', 'moderator', 'member'].filter(r => outranks(myRole, r)).map(r => (
                                                     <button key={r} onClick={() => changeRole(m.user?._id, r)}
                                                         className={`w-full text-left px-3 py-1.5 rounded-lg text-xs transition-colors ${m.role === r ? 'bg-white/10 text-white' : 'text-white/50 hover:bg-white/5 hover:text-white'}`}>
                                                         {ROLE_LABELS[r]}
@@ -443,25 +453,14 @@ export default function ServerSettingsModal({ server, user, onClose, onServerUpd
                         <code className="text-xs text-white/40 font-mono">{server?.inviteCode || '—'}</code>
                     </div>
 
-                    {server?.inviteLinks?.length > 0 && (
-                        <div>
-                            <p className="text-xs font-semibold text-white/40 uppercase tracking-wider mb-2">Generated Links</p>
-                            <div className="space-y-2">
-                                {server.inviteLinks.map((link, i) => (
-                                    <div key={i} className="flex items-center justify-between bg-dark-950/50 border border-white/5 rounded-xl px-3 py-2">
-                                        <code className="text-xs text-white/50 font-mono">{link.code}</code>
-                                        <div className="flex items-center gap-2 text-[10px] text-white/20">
-                                            <span>{link.uses} uses</span>
-                                            {link.maxUses > 0 && <span>/ {link.maxUses} max</span>}
-                                            <button onClick={() => copyInvite(getInviteUrl(link.code))} className="text-indigo-400 hover:text-indigo-300"><FiCopy className="w-3 h-3" /></button>
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                    )}
+                    <InviteManager server={server} isAdmin={isAdmin} getInviteUrl={getInviteUrl} />
                 </div>
             );
+
+            case 'channels': return <ChannelsTab server={server} onServerUpdate={onServerUpdate} />;
+            case 'emoji': return <EmojiTab server={server} onServerUpdate={onServerUpdate} />;
+            case 'bans': return <BansTab server={server} />;
+            case 'audit': return <AuditTab server={server} />;
 
             case 'danger': return (
                 <div className="space-y-4">
@@ -555,6 +554,7 @@ export default function ServerSettingsModal({ server, user, onClose, onServerUpd
                         {TABS.map(tab => {
                             if (tab.id === 'nicknames' && !isAdmin) return null;
                             if (tab.id === 'requests' && (server?.isPublic || !isAdmin)) return null;
+                            if (tab.min && !atLeast(myRole, tab.min)) return null;
                             const Icon = tab.icon;
                             const hasCount = tab.id === 'requests' && joinRequests.length > 0;
                             return (
@@ -577,7 +577,7 @@ export default function ServerSettingsModal({ server, user, onClose, onServerUpd
                         <button onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)} className="sm:hidden p-1.5 rounded-lg hover:bg-white/10 text-white/40 mr-2">
                             <FiSettings className="w-4 h-4" />
                         </button>
-                        <h3 className="text-sm font-semibold text-white capitalize flex-1">{activeTab === 'danger' ? 'Danger Zone' : activeTab}</h3>
+                        <h3 className="text-sm font-semibold text-white capitalize flex-1">{TABS.find(t => t.id === activeTab)?.label || activeTab}</h3>
                         <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10 text-white/30 hover:text-white transition-colors">
                             <FiX className="w-4 h-4" />
                         </button>

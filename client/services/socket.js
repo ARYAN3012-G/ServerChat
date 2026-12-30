@@ -10,9 +10,12 @@ export const connectSocket = (token) => {
     socket = io(SOCKET_URL, {
         auth: { token },
         transports: ['websocket', 'polling'],
+        // Keep trying (with backoff up to 10 s) so a dropped connection always recovers;
+        // missed messages are fetched again on reconnect
         reconnection: true,
-        reconnectionAttempts: 5,
+        reconnectionAttempts: Infinity,
         reconnectionDelay: 1000,
+        reconnectionDelayMax: 10000,
     });
 
     socket.on('connect', () => {

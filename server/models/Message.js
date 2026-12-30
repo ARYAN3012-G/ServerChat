@@ -17,7 +17,7 @@ const messageSchema = new mongoose.Schema({
     },
     type: {
         type: String,
-        enum: ['text', 'image', 'video', 'audio', 'file', 'system', 'voice_message'],
+        enum: ['text', 'image', 'video', 'audio', 'file', 'system', 'voice_message', 'poll'],
         default: 'text',
     },
     attachments: [{
@@ -75,6 +75,35 @@ const messageSchema = new mongoose.Schema({
         default: false,
     },
     editedAt: Date,
+    // Previous versions, oldest first (capped at 20)
+    editHistory: [{
+        content: String,
+        editedAt: Date,
+        _id: false,
+    }],
+    // Sender-generated id: a retried send with the same id is stored only once
+    clientId: { type: String, maxlength: 64 },
+    // @mentions resolved at send time (only users who can read the channel)
+    mentions: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+    mentionEveryone: { type: Boolean, default: false },
+    // Open Graph card for the first link in the message (filled in after sending)
+    linkPreview: {
+        url: String,
+        title: String,
+        description: String,
+        image: String,
+        siteName: String,
+    },
+    // Poll (type === 'poll')
+    poll: {
+        question: String,
+        options: [{
+            text: String,
+            votes: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+        }],
+        multi: { type: Boolean, default: false },
+        closesAt: Date,
+    },
     // Game challenge message
     gameSessionId: {
         type: mongoose.Schema.Types.ObjectId,
@@ -93,5 +122,9 @@ messageSchema.index({ channel: 1, createdAt: -1 });
 messageSchema.index({ sender: 1 });
 messageSchema.index({ content: 'text' });
 messageSchema.index({ threadId: 1 });
+// Idempotent sends: one message per (sender, clientId)
+messageSchema.index({ sender: 1, clientId: 1 }, { unique: true, partialFilterExpression: { clientId: { $type: 'string' } } });
+// Slow mode lookup: a user's latest message in a channel
+messageSchema.index({ channel: 1, sender: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Message', messageSchema);

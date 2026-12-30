@@ -16,6 +16,7 @@ const { connectDB } = require('./config/db');
 const { connectRedis, getRedis } = require('./config/redis');
 const { connectCloudinary } = require('./config/cloudinary');
 const { initializeSocket, attachRedisAdapter } = require('./sockets');
+const { startScheduler, stopScheduler } = require('./services/scheduler');
 const { logger } = require('./config/logger');
 const errorHandler = require('./middleware/errorHandler');
 
@@ -93,6 +94,8 @@ const createApp = () => {
   app.use('/api/contact', require('./routes/contactRoutes'));
   app.use('/api/music', require('./routes/musicRoutes'));
   app.use('/api/support', require('./routes/supportRoutes'));
+  app.use('/api/scheduled', require('./routes/scheduledRoutes'));
+  app.use('/api/push', require('./routes/pushRoutes'));
 
   // Health check: 503 while the database is unreachable, so load balancers stop routing here
   app.get('/api/health', (req, res) => {
@@ -132,10 +135,12 @@ const start = async () => {
     logger.info(`🚀 ServerChat API running on port ${PORT}`);
     logger.info(`📡 Environment: ${process.env.NODE_ENV || 'development'}`);
   });
+  startScheduler(io);
 
   // Graceful shutdown: stop accepting connections, close sockets and the database, then exit
   const shutdown = (signal) => {
     logger.info(`${signal} received, shutting down`);
+    stopScheduler();
     io.close();
     server.close(() => mongoose.connection.close(false).finally(() => process.exit(0)));
     setTimeout(() => process.exit(1), 10000).unref();

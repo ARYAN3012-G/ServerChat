@@ -155,6 +155,17 @@ const userSchema = new mongoose.Schema({
         },
     },
 
+    // Web Push subscriptions (one per browser/device, max 5)
+    pushSubscriptions: {
+        type: [{
+            endpoint: { type: String, required: true },
+            keys: { p256dh: String, auth: String },
+            createdAt: { type: Date, default: Date.now },
+            _id: false,
+        }],
+        select: false,
+    },
+
     // Music favorites
     favoriteSongs: [{
         title: String,

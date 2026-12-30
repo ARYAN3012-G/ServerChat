@@ -1,17 +1,17 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FiHash, FiVolume2, FiPlus, FiSettings, FiUsers, FiSearch, FiLogOut, FiChevronDown, FiCopy, FiCheck, FiCompass, FiTrash2, FiEdit2, FiSmile, FiShield, FiSend, FiX, FiPhone, FiVideo, FiPaperclip, FiUpload, FiBookmark, FiMessageCircle, FiMessageSquare, FiCornerUpRight, FiMenu } from 'react-icons/fi';
+import { FiHash, FiVolume2, FiPlus, FiSettings, FiUsers, FiSearch, FiLogOut, FiChevronDown, FiCopy, FiCheck, FiCompass, FiTrash2, FiEdit2, FiSmile, FiShield, FiSend, FiX, FiPhone, FiVideo, FiPaperclip, FiUpload, FiBookmark, FiMessageCircle, FiMessageSquare, FiCornerUpRight, FiMenu, FiClock, FiBarChart2, FiArrowDown, FiWifiOff, FiLock } from 'react-icons/fi';
 import { IoGameControllerOutline } from 'react-icons/io5';
 import { useAuth } from '../../hooks/useAuth';
 import { useSocket } from '../../hooks/useSocket';
 import { useCall } from '../../components/CallProvider';
 import { useVoice } from '../../components/VoiceProvider';
-import { setChannels, setCurrentChannel, setMessages } from '../../redux/chatSlice';
+import { setChannels, setCurrentChannel, setMessages, prependMessages, appendMessages, updateMessage, setUnread, bumpUnread, clearUnread, setViewingChannel } from '../../redux/chatSlice';
 import { setServers, setCurrentServer, addServer } from '../../redux/serverSlice';
 import { updateUser } from '../../redux/authSlice';
 import api from '../../services/api';
@@ -32,13 +32,27 @@ import MessageSearch from '../../components/MessageSearch';
 import VoiceVideoPopup from '../../components/VoiceVideoPopup';
 import ServerSettingsModal from '../../components/ServerSettingsModal';
 import { MdGif } from 'react-icons/md';
+import MessageContent, { EmojiGlyph } from '../../components/chat/MessageContent';
+import LinkPreviewCard from '../../components/chat/LinkPreviewCard';
+import PollCard from '../../components/chat/PollCard';
+import DeliveryStatus from '../../components/chat/DeliveryStatus';
+import { ReminderMenu } from '../../components/chat/ScheduleModal';
+const CreatePollModal = dynamic(() => import('../../components/chat/CreatePollModal'), { ssr: false });
+const ScheduleModal = dynamic(() => import('../../components/chat/ScheduleModal'), { ssr: false });
+const EditHistoryModal = dynamic(() => import('../../components/chat/EditHistoryModal'), { ssr: false });
+import { atLeast, myServerRole, isTimedOut, thumbUrl, formatBytes } from '../../utils/chat';
+
+const MAX_UPLOAD_FREE = 10 * 1024 * 1024;
+const MAX_UPLOAD_PRO = 100 * 1024 * 1024;
 
 export default function ChannelsPage() {
     const dispatch = useDispatch();
     const router = useRouter();
     const { user, isAuthenticated, loading, logout } = useAuth();
-    const { channels, currentChannel, messages } = useSelector((s) => s.chat);
+    const { channels, currentChannel, messages, hasMore, hasNewer, unread, connected } = useSelector((s) => s.chat);
     const { servers, currentServer } = useSelector((s) => s.server);
+    const serversRef = useRef(servers);
+    serversRef.current = servers;
     const { session: gameSession } = useSelector((s) => s.game);
 
     const [messageInput, setMessageInput] = useState('');
@@ -76,9 +90,25 @@ export default function ChannelsPage() {
     const [threadView, setThreadView] = useState(null);
     const [threadMessages, setThreadMessages] = useState([]);
     const [threadInput, setThreadInput] = useState('');
+    // New features: polls, scheduling, reminders, edit history, uploads, history paging
+    const [showPollModal, setShowPollModal] = useState(false);
+    const [showScheduleModal, setShowScheduleModal] = useState(false);
+    const [reminderFor, setReminderFor] = useState(null);
+    const [historyFor, setHistoryFor] = useState(null);
+    const [upload, setUpload] = useState(null);            // { name, progress }
+    const [dragOver, setDragOver] = useState(false);
+    const [loadingOlder, setLoadingOlder] = useState(false);
+    const [highlightId, setHighlightId] = useState(null);
+    const scrollRef = useRef(null);
+    const prependAnchorRef = useRef(null);                 // keeps scroll position when older messages load
+    const lastMessageIdRef = useRef(null);
+    const wasDisconnectedRef = useRef(false);
+    const readTimerRef = useRef(null);
     // Video refs use callback pattern to bind VoiceProvider streams
 
-    const { sendMessage, joinChannel, leaveChannel, startTyping, stopTyping, reactToMessage,
+    const { sendMessage, retryMessage, discardFailedMessage, createPoll, votePoll, markChannelRead: emitChannelRead, markMessageRead,
+        subscribeServer, request,
+        joinChannel, leaveChannel, startTyping, stopTyping, reactToMessage,
         joinVoiceChannel, leaveVoiceChannel, voiceUsers,
         createGame, joinGame, makeGameMove, requestRematch,
         joinMusicRoom, syncMusic, leaveMusicRoom, musicRoom } = useSocket();
@@ -192,22 +222,310 @@ export default function ChannelsPage() {
         }
     }, [currentServer]);
 
-    useEffect(() => {
-        if (currentChannel?._id) {
-            fetchMessages(currentChannel._id);
-            joinChannel(currentChannel._id);
-            // Mark messages as read & fetch pinned
-            fetchPinnedMessages(currentChannel._id);
-            markMessagesRead(currentChannel._id);
+    // Refs read by socket listeners (which are registered once)
+    const currentChannelIdRef = useRef(null);
+    const currentServerRef = useRef(null);
+    const messagesRef = useRef([]);
+    const pendingJumpRef = useRef(null);
+    const fetchUnreadRef = useRef(null);
+    const fetchMessagesRef = useRef(null);
+    currentChannelIdRef.current = currentChannel?._id || null;
+    currentServerRef.current = currentServer;
+    messagesRef.current = messages;
+
+    // Open a channel by id (and optionally scroll to one of its messages), switching server if needed
+    const openChannelById = useCallback(async (channelId, messageId) => {
+        try {
+            const { data } = await api.get(`/channels/${channelId}`);
+            const channel = data.channel || data;
+            if (channel.type === 'dm' || channel.type === 'group_dm') {
+                router.push(`/dms?open=${channelId}`);
+                return true;
+            }
+            const serverId = channel.server?._id || channel.server;
+            let target = channel;
+            if (serverId) {
+                const { data: sv } = currentServerRef.current?._id === serverId
+                    ? { data: currentServerRef.current }
+                    : await api.get(`/servers/${serverId}`);
+                if (currentServerRef.current?._id !== serverId) dispatch(setCurrentServer(sv));
+                target = (sv.channels || []).find(c => c._id === channelId) || channel;
+            }
+            pendingJumpRef.current = messageId || null;
+            if (currentChannelIdRef.current === channelId) {
+                if (messageId) fetchMessagesRef.current?.(channelId);
+            } else {
+                dispatch(setCurrentChannel(target));
+            }
+            return true;
+        } catch {
+            toast.error('That channel is not available');
+            return false;
         }
-        return () => { if (currentChannel?._id) leaveChannel(currentChannel._id); };
+    }, [dispatch, router]);
+
+    // Deep link from a push notification, reminder or shared link: /channels?channel=<id>&message=<id>
+    const deepLinkRef = useRef(null);
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const url = new URL(window.location.href);
+        const channelId = url.searchParams.get('channel');
+        const messageId = url.searchParams.get('message');
+        if (channelId || messageId) {
+            deepLinkRef.current = { channelId, messageId };
+            url.searchParams.delete('channel');
+            url.searchParams.delete('message');
+            window.history.replaceState({}, '', url.toString());
+        }
+        // Already on this page: notifications ask us directly
+        const onOpen = (e) => openChannelById(e.detail.channelId, e.detail.messageId);
+        window.addEventListener('serverchat:open', onOpen);
+        return () => window.removeEventListener('serverchat:open', onOpen);
+    }, [openChannelById]);
+
+    useEffect(() => {
+        const channelId = currentChannel?._id;
+        dispatch(setViewingChannel(channelId));
+        if (channelId) {
+            fetchMessages(channelId);
+            joinChannel(channelId);
+            fetchPinnedMessages(channelId);
+            dispatch(clearUnread(channelId));
+            emitChannelRead(channelId);
+        }
+        return () => { if (channelId) leaveChannel(channelId); };
     }, [currentChannel?._id]);
 
-    useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
+    useEffect(() => () => { dispatch(setViewingChannel(null)); }, []);
+
+    // Scrolling: keep the reader's place when older messages are prepended; follow new messages
+    // only when the reader is already near the bottom (or the message is their own)
+    useLayoutEffect(() => {
+        const el = scrollRef.current;
+        if (!el) return;
+        const anchor = prependAnchorRef.current;
+        if (anchor) {
+            el.scrollTop = el.scrollHeight - anchor.height + anchor.top;
+            prependAnchorRef.current = null;
+            return;
+        }
+        const last = messages[messages.length - 1];
+        if (!last || last._id === lastMessageIdRef.current) return;
+        const firstLoad = !lastMessageIdRef.current;
+        lastMessageIdRef.current = last._id;
+        if (highlightId) return;
+        const mine = String(last.sender?._id || last.sender) === String(user?._id);
+        const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 250;
+        if (firstLoad || mine || nearBottom) messagesEndRef.current?.scrollIntoView({ behavior: firstLoad ? 'auto' : 'smooth' });
+    }, [messages]);
+
+    // While a channel is on screen, keep it read: clears its badge and sends "Seen" for the latest message
+    const markVisibleRead = useCallback(() => {
+        const list = messagesRef.current;
+        const last = list[list.length - 1];
+        const channelId = currentChannelIdRef.current;
+        if (!channelId || !last || last.status || (typeof document !== 'undefined' && document.hidden)) return;
+        emitChannelRead(channelId, last._id);
+        if (String(last.sender?._id || last.sender) !== String(user?._id)) markMessageRead(channelId, last._id);
+    }, [emitChannelRead, markMessageRead, user?._id]);
+
+    useEffect(() => {
+        if (hasNewer) return;
+        clearTimeout(readTimerRef.current);
+        readTimerRef.current = setTimeout(markVisibleRead, 800);
+        return () => clearTimeout(readTimerRef.current);
+    }, [messages, currentChannel?._id, hasNewer, markVisibleRead]);
+
+    useEffect(() => {
+        const onVisible = () => {
+            if (document.hidden) return;
+            if (currentChannelIdRef.current) dispatch(clearUnread(currentChannelIdRef.current));
+            markVisibleRead();
+        };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => document.removeEventListener('visibilitychange', onVisible);
+    }, [markVisibleRead]);
+
+    const focusMessage = (id) => {
+        setHighlightId(id);
+        setTimeout(() => document.getElementById(`msg-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
+        setTimeout(() => setHighlightId(h => (h === id ? null : h)), 4000);
+    };
 
     const fetchMessages = async (channelId) => {
-        try { const { data } = await api.get(`/messages/channel/${channelId}`); dispatch(setMessages(data.messages || [])); } catch (e) { console.error(e); }
+        lastMessageIdRef.current = null;
+        const jump = pendingJumpRef.current;
+        pendingJumpRef.current = null;
+        try {
+            if (jump) {
+                const { data } = await api.get(`/messages/channel/${channelId}`, { params: { around: jump } });
+                const list = data.messages || [];
+                lastMessageIdRef.current = list[list.length - 1]?._id || null;
+                dispatch(setMessages({ messages: list, hasMore: data.hasMore, hasNewer: data.hasNewer }));
+                focusMessage(jump);
+                return;
+            }
+            const { data } = await api.get(`/messages/channel/${channelId}`);
+            dispatch(setMessages({ messages: data.messages || [], hasMore: data.hasMore }));
+        } catch (e) {
+            if (jump) toast.error('That message is no longer available');
+            console.error(e);
+        }
     };
+
+    fetchMessagesRef.current = fetchMessages;
+
+    // Infinite scroll: older page when near the top, newer page when browsing history near the bottom
+    const loadOlder = async () => {
+        if (!currentChannel?._id || !hasMore || loadingOlder) return;
+        const first = messages.find(m => !m.status);
+        if (!first) return;
+        setLoadingOlder(true);
+        try {
+            const { data } = await api.get(`/messages/channel/${currentChannel._id}`, { params: { before: first._id } });
+            const el = scrollRef.current;
+            if (el) prependAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
+            dispatch(prependMessages({ messages: data.messages || [], hasMore: data.hasMore }));
+        } catch (e) { console.error(e); }
+        setLoadingOlder(false);
+    };
+
+    const loadNewer = async () => {
+        if (!currentChannel?._id || !hasNewer || loadingOlder) return;
+        const last = [...messages].reverse().find(m => !m.status);
+        if (!last) return;
+        setLoadingOlder(true);
+        try {
+            const { data } = await api.get(`/messages/channel/${currentChannel._id}`, { params: { after: last._id } });
+            dispatch(appendMessages({ messages: data.messages || [], hasNewer: data.hasNewer }));
+        } catch (e) { console.error(e); }
+        setLoadingOlder(false);
+    };
+
+    const handleScroll = (e) => {
+        const el = e.currentTarget;
+        if (el.scrollTop < 150) loadOlder();
+        if (hasNewer && el.scrollHeight - el.scrollTop - el.clientHeight < 150) loadNewer();
+    };
+
+    const jumpToPresent = () => {
+        setHighlightId(null);
+        if (currentChannel?._id) fetchMessages(currentChannel._id);
+    };
+
+    /** Jump to a message from search, a reminder or a link: switches server/channel if needed. */
+    const jumpToMessage = async (msg) => {
+        const id = msg?._id || msg;
+        const channelRef = msg?.channel;
+        const channelId = channelRef?._id || channelRef || currentChannel?._id;
+        setShowSearch(false);
+        if (channelId && channelId !== currentChannel?._id) {
+            try {
+                let target = channels.find(c => c._id === channelId);
+                const serverId = channelRef?.server;
+                if (!target && serverId) {
+                    const { data } = await api.get(`/servers/${serverId}`);
+                    dispatch(setCurrentServer(data));
+                    target = (data.channels || []).find(c => c._id === channelId);
+                }
+                if (!target) {
+                    if (channelRef?.type === 'dm' || channelRef?.type === 'group_dm') { router.push(`/dms?open=${channelId}`); return; }
+                    toast.error('That channel is not available');
+                    return;
+                }
+                pendingJumpRef.current = id;
+                dispatch(setCurrentChannel(target));
+            } catch {
+                toast.error('Could not open that message');
+            }
+            return;
+        }
+        if (messages.some(m => m._id === id)) {
+            focusMessage(id);
+            return;
+        }
+        pendingJumpRef.current = id;
+        fetchMessages(channelId);
+    };
+
+    // ── Unread badges: server-computed counts, then live updates over the socket ──
+    const fetchUnread = useCallback(async () => {
+        const ids = servers.flatMap(sv => (sv.channels || []).filter(c => !c.type || c.type === 'text').map(c => c._id || c));
+        if (!ids.length) return;
+        try {
+            const { data } = await api.get('/messages/unread', { params: { channels: ids.slice(0, 200).join(',') } });
+            dispatch(setUnread(data.unread || {}));
+            if (currentChannelIdRef.current) dispatch(clearUnread(currentChannelIdRef.current));
+        } catch { /* badges are best-effort */ }
+    }, [servers.map(sv => sv._id).join(','), dispatch]);
+    fetchUnreadRef.current = fetchUnread;
+    useEffect(() => { fetchUnread(); }, [fetchUnread]);
+
+    useEffect(() => {
+        const socket = getSocket();
+        if (!socket || !user?._id) return;
+        const me = String(user._id);
+        const onActivity = ({ channelId, senderId, mentions = [], mentionEveryone }) => {
+            if (String(senderId) === me) return;
+            if (channelId === currentChannelIdRef.current && !document.hidden) return;
+            dispatch(bumpUnread({ channelId, mention: Boolean(mentionEveryone) || mentions.includes(me) }));
+        };
+        const onRead = ({ channelId }) => dispatch(clearUnread(channelId));
+        const patchServer = (serverId, fn) => {
+            const sv = currentServerRef.current;
+            if (sv && sv._id === serverId) dispatch(setCurrentServer(fn(sv)));
+        };
+        const onEmojis = ({ serverId, emojis }) => patchServer(serverId, sv => ({ ...sv, emojis }));
+        const onChannelUpdated = ({ serverId, channel }) => {
+            patchServer(serverId, sv => ({ ...sv, channels: (sv.channels || []).map(c => (c._id === channel._id ? { ...c, ...channel } : c)) }));
+            if (channel._id === currentChannelIdRef.current) dispatch(setCurrentChannel({ ...channel }));
+        };
+        const onMemberUpdated = ({ serverId, userId, timeoutUntil }) =>
+            patchServer(serverId, sv => ({ ...sv, members: (sv.members || []).map(m => ((m.user?._id || m.user) === userId ? { ...m, timeoutUntil } : m)) }));
+        const onRemoved = ({ serverId }) => {
+            dispatch(setServers((serversRef.current || []).filter(sv => sv._id !== serverId)));
+            if (currentServerRef.current?._id === serverId) {
+                dispatch(setCurrentServer(null));
+                dispatch(setCurrentChannel(null));
+            }
+        };
+        // Back online: rejoin the open channel and fetch whatever arrived while we were away
+        const onDisconnect = () => { wasDisconnectedRef.current = true; };
+        const onConnect = async () => {
+            if (!wasDisconnectedRef.current) return;
+            wasDisconnectedRef.current = false;
+            const channelId = currentChannelIdRef.current;
+            if (channelId) {
+                joinChannel(channelId);
+                const last = [...messagesRef.current].reverse().find(m => !m.status);
+                try {
+                    const { data } = await api.get(`/messages/channel/${channelId}`, { params: last ? { after: last._id } : {} });
+                    dispatch(appendMessages({ messages: data.messages || [] }));
+                } catch { /* next reconnect will try again */ }
+            }
+            fetchUnreadRef.current?.();
+        };
+        socket.on('channel:activity', onActivity);
+        socket.on('channel:read', onRead);
+        socket.on('server:emojis', onEmojis);
+        socket.on('channel:updated', onChannelUpdated);
+        socket.on('server:member-updated', onMemberUpdated);
+        socket.on('server:kicked', onRemoved);
+        socket.on('server:banned', onRemoved);
+        socket.on('disconnect', onDisconnect);
+        socket.on('connect', onConnect);
+        return () => {
+            socket.off('channel:activity', onActivity);
+            socket.off('channel:read', onRead);
+            socket.off('server:emojis', onEmojis);
+            socket.off('channel:updated', onChannelUpdated);
+            socket.off('server:member-updated', onMemberUpdated);
+            socket.off('server:kicked', onRemoved);
+            socket.off('server:banned', onRemoved);
+            socket.off('disconnect', onDisconnect);
+            socket.off('connect', onConnect);
+        };
+    }, [user?._id, connected]);
 
     const onEmojiClick = (emojiObject) => {
         setMessageInput(prev => prev + emojiObject.emoji);
@@ -218,6 +536,12 @@ export default function ChannelsPage() {
         try {
             const { data } = await api.get('/servers/me');
             dispatch(setServers(data));
+            const link = deepLinkRef.current;
+            if (link) {
+                deepLinkRef.current = null;
+                if (link.channelId && await openChannelById(link.channelId, link.messageId)) return;
+                if (!link.channelId && link.messageId) pendingJumpRef.current = link.messageId;
+            }
             if (data.length > 0 && !currentServer) {
                 const { data: detail } = await api.get(`/servers/${data[0]._id}`);
                 dispatch(setCurrentServer(detail));
@@ -230,6 +554,7 @@ export default function ChannelsPage() {
         setServerError('');
         try {
             const { data } = await api.post('/servers', { name: newServerName, description: newServerDesc, isPublic: true });
+            subscribeServer(data._id);
             dispatch(addServer(data));
             dispatch(setCurrentServer(data));
             setShowCreateServer(false); setNewServerName(''); setNewServerDesc('');
@@ -247,6 +572,7 @@ export default function ChannelsPage() {
                 setJoinCode('');
                 return;
             }
+            subscribeServer(data._id);
             dispatch(addServer(data));
             dispatch(setCurrentServer(data));
             setShowJoinServer(false); setJoinCode('');
@@ -328,14 +654,14 @@ export default function ChannelsPage() {
 
     const handleEditMessage = async (msgId) => {
         if (!editContent.trim()) return;
-        const socket = getSocket();
-        if (socket) socket.emit('message:edit', { messageId: msgId, content: editContent });
+        const content = editContent;
         setEditingMsg(null); setEditContent('');
+        await request('message:edit', { messageId: msgId, content });
     };
 
-    const handleDeleteMessage = async (msgId) => {
-        const socket = getSocket();
-        if (socket) socket.emit('message:delete', { messageId: msgId });
+    const handleDeleteMessage = async (msgId, isOwn) => {
+        if (!isOwn && !confirm('Delete this message for everyone? This is recorded in the audit log.')) return;
+        await request('message:delete', { messageId: msgId });
     };
 
     const handleReaction = (msgId, emoji) => {
@@ -357,32 +683,20 @@ export default function ChannelsPage() {
     };
 
     const handlePinMessage = async (msgId) => {
-        const socket = getSocket();
-        if (socket) socket.emit('message:pin', { messageId: msgId, channelId: currentChannel._id });
-        toast.success('Message pinned!');
-        setTimeout(() => fetchPinnedMessages(currentChannel._id), 500);
+        if (await request('message:pin', { messageId: msgId, channelId: currentChannel._id })) {
+            toast.success('Message pinned!');
+            fetchPinnedMessages(currentChannel._id);
+        }
     };
 
     const handleUnpinMessage = async (msgId) => {
-        const socket = getSocket();
-        if (socket) socket.emit('message:unpin', { messageId: msgId, channelId: currentChannel._id });
-        toast.success('Message unpinned!');
-        setTimeout(() => fetchPinnedMessages(currentChannel._id), 500);
-        // Also update the local message state
-        dispatch(updateMessage({ _id: msgId, isPinned: false }));
-    };
-
-    // ── Read Receipts ──
-    const markMessagesRead = async (channelId) => {
-        if (messages.length > 0) {
-            const lastMsg = messages[messages.length - 1];
-            try {
-                await api.post(`/messages/${lastMsg._id}/read`);
-            } catch (e) {
-                console.error(e);
-            }
+        if (await request('message:unpin', { messageId: msgId, channelId: currentChannel._id })) {
+            toast.success('Message unpinned!');
+            fetchPinnedMessages(currentChannel._id);
+            dispatch(updateMessage({ _id: msgId, isPinned: false }));
         }
     };
+
 
     // ── Threads ──
     const openThread = async (msg) => {
@@ -397,18 +711,48 @@ export default function ChannelsPage() {
         setTimeout(() => openThread(threadView), 300);
     };
 
-    const handleFileUpload = async (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        try {
-            const formData = new FormData();
-            formData.append('file', file);
-            const { data } = await api.post('/upload', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
-
-            sendMessage(currentChannel._id, `📎 ${file.name}`, 'file', [{ url: data.url, type: data.type, name: file.name }]);
-        } catch (e) {
-            toast.error('File upload failed');
+    const uploadFiles = async (fileList) => {
+        const files = Array.from(fileList || []).slice(0, 5);
+        if (!files.length || !currentChannel?._id) return;
+        const limit = user?.subscription?.tier === 'pro' ? MAX_UPLOAD_PRO : MAX_UPLOAD_FREE;
+        for (const file of files) {
+            if (file.size > limit) {
+                toast.error(`${file.name} is ${formatBytes(file.size)}; the limit is ${formatBytes(limit)}${limit === MAX_UPLOAD_FREE ? ' (100 MB with Pro)' : ''}`);
+                continue;
+            }
+            setUpload({ name: file.name, progress: 0 });
+            try {
+                const formData = new FormData();
+                formData.append('file', file);
+                const { data } = await api.post('/upload', formData, {
+                    headers: { 'Content-Type': 'multipart/form-data' },
+                    onUploadProgress: (ev) => setUpload({ name: file.name, progress: ev.total ? Math.round((ev.loaded / ev.total) * 100) : 0 }),
+                });
+                sendMessage(currentChannel._id, `📎 ${file.name}`, 'file', [{ url: data.url, type: data.type, name: file.name, size: data.size }]);
+            } catch (err) {
+                toast.error(err.response?.data?.message || `Upload of ${file.name} failed`);
+            }
         }
+        setUpload(null);
+    };
+
+    const handleFileUpload = async (e) => {
+        await uploadFiles(e.target.files);
+        e.target.value = '';
+    };
+
+    const handlePaste = (e) => {
+        const files = Array.from(e.clipboardData?.files || []);
+        if (files.length) {
+            e.preventDefault();
+            uploadFiles(files);
+        }
+    };
+
+    const handleDrop = (e) => {
+        e.preventDefault();
+        setDragOver(false);
+        if (canPost) uploadFiles(e.dataTransfer?.files);
     };
 
     const selectChannel = (channel) => {
@@ -442,23 +786,19 @@ export default function ChannelsPage() {
     const [collapsedCats, setCollapsedCats] = useState({});
     const toggleCategory = (cat) => setCollapsedCats(prev => ({ ...prev, [cat]: !prev[cat] }));
 
-    // Unread tracking (localStorage based)
-    const [unreadChannels, setUnreadChannels] = useState({});
-    useEffect(() => {
-        const saved = localStorage.getItem('lastRead');
-        if (saved) setUnreadChannels(JSON.parse(saved));
-    }, []);
-    const markChannelRead = (channelId) => {
-        setUnreadChannels(prev => {
-            const updated = { ...prev, [channelId]: Date.now() };
-            localStorage.setItem('lastRead', JSON.stringify(updated));
-            return updated;
-        });
-    };
-    // Mark current channel as read when switching
-    useEffect(() => {
-        if (currentChannel?._id) markChannelRead(currentChannel._id);
-    }, [currentChannel?._id]);
+    // Unread state comes from the server (per user, per channel) and live channel:activity events
+    const markChannelRead = (channelId) => dispatch(clearUnread(channelId));
+    const serverHasUnread = (sv) => (sv.channels || []).some(c => unread[c._id || c]?.count > 0);
+    const serverMentions = (sv) => (sv.channels || []).reduce((n, c) => n + (unread[c._id || c]?.mentions || 0), 0);
+
+    // Permissions for the open channel (the server enforces the same rules)
+    const myRole = myServerRole(currentServer, user?._id);
+    const myMember = (currentServer?.members || []).find(m => String(m.user?._id || m.user) === String(user?._id));
+    const canModerate = atLeast(myRole, 'moderator');
+    const timedOut = isTimedOut(myMember);
+    const roleAllowsPosting = !currentChannel?.postRole || atLeast(myRole, currentChannel.postRole);
+    const canPost = roleAllowsPosting && !timedOut;
+    const serverEmojis = currentServer?.emojis || [];
 
     // User status picker
     const [showStatusPicker, setShowStatusPicker] = useState(false);
@@ -556,9 +896,14 @@ export default function ChannelsPage() {
                             }}
                             onTouchEnd={() => clearTimeout(longPressTimerRef.current)}
                             onTouchMove={() => clearTimeout(longPressTimerRef.current)}
-                            className={`w-12 h-12 rounded-full flex-shrink-0 flex items-center justify-center cursor-pointer transition-all duration-200 text-[11px] font-bold tracking-tight ${currentServer?._id === server._id ? 'bg-indigo-500 text-white rounded-[35%] shadow-lg shadow-indigo-500/30' : 'bg-white/5 text-white/40 hover:text-white hover:bg-indigo-500/80'}`}
+                            className={`relative w-12 h-12 rounded-full flex-shrink-0 flex items-center justify-center cursor-pointer transition-all duration-200 text-[11px] font-bold tracking-tight ${currentServer?._id === server._id ? 'bg-indigo-500 text-white rounded-[35%] shadow-lg shadow-indigo-500/30' : 'bg-white/5 text-white/40 hover:text-white hover:bg-indigo-500/80'}`}
                             title={server.name}>
                             {server.icon?.url ? <img src={server.icon.url} alt="" className="w-full h-full rounded-full object-cover" /> : server.name.substring(0, 2).toUpperCase()}
+                            {currentServer?._id !== server._id && serverMentions(server) > 0 ? (
+                                <span className="absolute -bottom-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center border-2 border-dark-950" aria-label={`${serverMentions(server)} mentions`}>{serverMentions(server) > 99 ? '99+' : serverMentions(server)}</span>
+                            ) : currentServer?._id !== server._id && serverHasUnread(server) ? (
+                                <span className="absolute -left-1 top-1/2 -translate-y-1/2 w-1.5 h-2.5 rounded-r-full bg-white" aria-label="Unread messages" />
+                            ) : null}
                         </motion.div>
                     ))}
                 </div>
@@ -700,7 +1045,8 @@ export default function ChannelsPage() {
                                     </div>
                                     <AnimatePresence>
                                         {!collapsedCats[`text-${cat}`] && chs.map((ch) => {
-                                            const isUnread = ch.lastActivity && (!unreadChannels[ch._id] || new Date(ch.lastActivity).getTime() > unreadChannels[ch._id]);
+                                            const u = unread[ch._id];
+                                            const isUnread = u?.count > 0;
                                             const isActive = currentChannel?._id === ch._id;
                                             return (
                                                 <motion.div key={ch._id} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
@@ -709,7 +1055,12 @@ export default function ChannelsPage() {
                                                     {isUnread && !isActive && <div className="absolute -left-1 w-1 h-2 bg-white rounded-r-full" />}
                                                     <FiHash className={`w-4 h-4 flex-shrink-0 ${isActive ? 'text-white/60' : 'text-white/20'}`} />
                                                     <span className="text-sm truncate flex-1">{ch.name}</span>
-                                                    {isUnread && !isActive && <div className="w-2 h-2 rounded-full bg-white flex-shrink-0" />}
+                                                    {ch.postRole && ch.postRole !== 'member' && <FiLock className="w-3 h-3 text-white/20 flex-shrink-0" title="Only some roles can post" />}
+                                                    {!isActive && u?.mentions > 0 ? (
+                                                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center flex-shrink-0" aria-label={`${u.mentions} mentions`}>@{u.mentions > 99 ? '99+' : u.mentions}</span>
+                                                    ) : isUnread && !isActive ? (
+                                                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-white/15 text-white text-[10px] font-semibold flex items-center justify-center flex-shrink-0" aria-label={`${u.count} unread`}>{u.count >= 100 ? '99+' : u.count}</span>
+                                                    ) : null}
                                                     <FiTrash2 onClick={(e) => { e.stopPropagation(); handleDeleteChannel(ch._id); }}
                                                         className="w-3.5 h-3.5 text-white/10 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-all flex-shrink-0" />
                                                 </motion.div>
@@ -916,7 +1267,7 @@ export default function ChannelsPage() {
                                 <FiBookmark className={`w-4 h-4 sm:w-[18px] sm:h-[18px] cursor-pointer transition-colors ${showPinned ? 'text-amber-400' : 'text-white/20 hover:text-amber-400'}`} title="Pinned Messages"
                                     onClick={() => { setShowPinned(!showPinned); if (!showPinned) fetchPinnedMessages(currentChannel._id); }} />
                                 <FiSearch className={`w-4 h-4 sm:w-5 sm:h-5 cursor-pointer transition-colors ${showSearch ? 'text-indigo-400' : 'text-white/20 hover:text-white'}`} onClick={() => { setShowSearch(!showSearch); setSearchResults([]); setSearchQuery(''); }} />
-                                <FiUsers className={`hidden sm:block w-4 h-4 sm:w-5 sm:h-5 cursor-pointer transition-colors ${showMembers ? 'text-white' : 'text-white/20 hover:text-white'}`} onClick={() => setShowMembers(!showMembers)} />
+                                <FiUsers className={`w-4 h-4 sm:w-5 sm:h-5 cursor-pointer transition-colors ${showMembers ? 'text-white' : 'text-white/20 hover:text-white'}`} onClick={() => setShowMembers(!showMembers)} />
                             </div>
                         </div>
 
@@ -925,7 +1276,7 @@ export default function ChannelsPage() {
                             isOpen={showSearch}
                             onClose={() => setShowSearch(false)}
                             channelId={currentChannel?._id}
-                            onJumpToMessage={(msg) => toast.success(`Jump to: ${msg.content.substring(0, 20)}...`)}
+                            onJumpToMessage={jumpToMessage}
                         />
 
                         {/* Pinned Messages Panel */}
@@ -965,16 +1316,44 @@ export default function ChannelsPage() {
                             </div>
                         )}
 
-                        <div className="flex-1 flex min-h-0">
-                            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-1 min-h-0">
-                                <div className="mb-8">
-                                    <div className="w-16 h-16 rounded-full bg-white/5 flex items-center justify-center mb-3"><FiHash className="w-8 h-8 text-white/20" /></div>
-                                    <h2 className="text-3xl font-bold">Welcome to #{currentChannel.name}!</h2>
-                                    <p className="text-white/30 mt-1">This is the start of the #{currentChannel.name} channel.</p>
-                                </div>
+                        {/* Connection lost: messages are queued and sent on reconnect */}
+                        {!connected && (
+                            <div role="status" className="px-4 py-1.5 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-300 flex items-center gap-2">
+                                <FiWifiOff className="w-3.5 h-3.5" /> Reconnecting… messages you send now will be delivered when the connection is back.
+                            </div>
+                        )}
 
-                                {messages.map((msg, idx) => (
-                                    <div key={msg._id || idx} className="flex items-start gap-3 group hover:bg-white/[0.02] px-2 py-1.5 rounded-lg relative">
+                        <div className="flex-1 flex min-h-0">
+                            <div ref={scrollRef} onScroll={handleScroll}
+                                onDragOver={(e) => { if (canPost && e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); setDragOver(true); } }}
+                                onDragLeave={(e) => { if (e.currentTarget === e.target) setDragOver(false); }}
+                                onDrop={handleDrop}
+                                className="flex-1 overflow-y-auto px-4 py-4 space-y-1 min-h-0 relative">
+                                {dragOver && (
+                                    <div className="pointer-events-none sticky top-0 z-20 -mx-4 -mt-4 mb-2 h-full min-h-[160px] flex items-center justify-center rounded-xl border-2 border-dashed border-indigo-400/60 bg-indigo-500/10">
+                                        <p className="text-sm text-indigo-200 flex items-center gap-2"><FiUpload className="w-5 h-5" /> Drop files to upload to #{currentChannel.name}</p>
+                                    </div>
+                                )}
+                                {hasMore ? (
+                                    <div className="flex justify-center py-3">
+                                        {loadingOlder
+                                            ? <div className="w-5 h-5 border-2 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin" />
+                                            : <button onClick={loadOlder} className="text-xs text-indigo-400 hover:text-indigo-300">Load older messages</button>}
+                                    </div>
+                                ) : (
+                                    <div className="mb-8">
+                                        <div className="w-16 h-16 rounded-full bg-white/5 flex items-center justify-center mb-3"><FiHash className="w-8 h-8 text-white/20" /></div>
+                                        <h2 className="text-3xl font-bold">Welcome to #{currentChannel.name}!</h2>
+                                        <p className="text-white/30 mt-1">This is the start of the #{currentChannel.name} channel.</p>
+                                    </div>
+                                )}
+
+                                {messages.map((msg, idx) => {
+                                    const isOwn = String(msg.sender?._id || msg.sender) === String(user?._id);
+                                    const isPending = Boolean(msg.status);
+                                    return (
+                                    <div key={msg._id || idx} id={`msg-${msg._id}`}
+                                        className={`flex items-start gap-3 group px-2 py-1.5 rounded-lg relative transition-colors duration-700 ${highlightId === msg._id ? 'bg-amber-500/15 ring-1 ring-amber-500/40' : 'hover:bg-white/[0.02]'} ${msg.status === 'sending' ? 'opacity-60' : ''}`}>
                                         <div className="w-10 h-10 rounded-full bg-indigo-500/80 flex items-center justify-center text-sm font-bold flex-shrink-0 cursor-pointer hover:opacity-80 transition-opacity" onClick={() => setProfileUser(msg.sender?._id || msg.sender)}>
                                             {(msg.sender?.username || 'U')[0].toUpperCase()}
                                         </div>
@@ -986,15 +1365,13 @@ export default function ChannelsPage() {
                                                         <span className="ml-1.5 text-[12px] bg-gradient-to-r from-amber-400 to-orange-500 text-transparent bg-clip-text drop-shadow-[0_0_2px_rgba(251,191,36,0.5)]" title="ServerChat Pro">✦</span>
                                                     )}
                                                 </span>
-                                                <span className="text-xs text-white/20 flex items-center gap-1">
+                                                <span className="text-xs text-white/20 flex items-center gap-1.5">
                                                     {new Date(msg.createdAt || Date.now()).toLocaleString()}
-                                                    {msg.sender?._id === user?._id && msg.readBy?.length > 0 && (
-                                                        <span className="text-indigo-400 flex" title="Read by others">
-                                                            <FiCheck className="w-3 h-3 -mr-1.5" /><FiCheck className="w-3 h-3" />
-                                                        </span>
-                                                    )}
+                                                    <DeliveryStatus message={msg} userId={user?._id} onRetry={retryMessage} onDiscard={discardFailedMessage} />
                                                 </span>
-                                                {msg.isEdited && <span className="text-xs text-white/15">(edited)</span>}
+                                                {msg.isEdited && (
+                                                    <button onClick={() => setHistoryFor(msg._id)} className="text-xs text-white/20 hover:text-white/50 hover:underline" title="View edit history">(edited)</button>
+                                                )}
                                                 {msg.isPinned && <span className="text-xs text-amber-400/60">📌</span>}
                                                 {msg.threadCount > 0 && <span className="text-xs text-indigo-400/60 cursor-pointer hover:text-indigo-400" onClick={() => openThread(msg)}>💬 {msg.threadCount} replies</span>}
                                             </div>
@@ -1007,13 +1384,10 @@ export default function ChannelsPage() {
                                                 </div>
                                             ) : (
                                                 <>
-                                                    <p className="text-white/70 text-sm mt-0.5">
-                                                        {msg.content?.split(/(@\w+)/g).map((part, pi) =>
-                                                            part.startsWith('@') ? (
-                                                                <span key={pi} className="bg-indigo-500/20 text-indigo-300 px-1 rounded font-medium cursor-pointer hover:bg-indigo-500/30">{part}</span>
-                                                            ) : part
-                                                        )}
-                                                    </p>
+                                                    {msg.type === 'poll'
+                                                        ? <PollCard message={msg} userId={user?._id} onVote={canPost ? votePoll : undefined} />
+                                                        : <MessageContent content={msg.content} emojis={serverEmojis} me={user?.username} />}
+                                                    {msg.linkPreview?.title && <LinkPreviewCard preview={msg.linkPreview} />}
                                                     {/* Game Challenge Card */}
                                                     {msg.gameChallenge?.game && (
                                                         <div className={`mt-2 p-3 rounded-xl border ${
@@ -1069,13 +1443,14 @@ export default function ChannelsPage() {
                                                                 {att.type?.startsWith('audio/') ? (
                                                                         <AudioPlayer src={att.url} isMine={msg.sender?._id === user?._id} />
                                                                     ) : att.type?.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp)(\?|$)/i.test(att.url || '') ? (
-                                                                        <a href={att.url} target="_blank" rel="noopener noreferrer"><img src={att.url} alt={att.name} className="w-full h-auto object-cover max-h-60" /></a>
+                                                                        <a href={att.url} target="_blank" rel="noopener noreferrer"><img src={thumbUrl(att.url)} alt={att.name || 'Image'} loading="lazy" className="w-full h-auto object-cover max-h-60" /></a>
                                                                     ) : att.type?.startsWith('video/') || /\.(mp4|webm|mov)(\?|$)/i.test(att.url || '') ? (
                                                                         <video src={att.url} controls className="w-full h-auto max-h-60" />
                                                                     ) : (
                                                                         <a href={att.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 p-3 hover:bg-white/5 transition-colors">
                                                                             <FiPaperclip className="w-4 h-4 text-indigo-400" />
                                                                             <span className="text-sm text-indigo-300 underline break-all">{att.name || 'Download File'}</span>
+                                                                            {att.size ? <span className="text-[10px] text-white/30 whitespace-nowrap">{formatBytes(att.size)}</span> : null}
                                                                         </a>
                                                                     )}
                                                                 </div>
@@ -1090,41 +1465,64 @@ export default function ChannelsPage() {
                                                         const emojiStr = typeof r.emoji === 'string' ? r.emoji : (r.emoji?.emoji || r.emoji?.text || '👍');
                                                         return (
                                                             <button key={ri} onClick={() => handleReaction(msg._id, emojiStr)}
-                                                                className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-xs transition-colors">
-                                                                <span>{emojiStr}</span><span className="text-white/40">{r.users?.length || 0}</span>
+                                                                className={`flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs transition-colors ${(r.users || []).some(u => String(u?._id || u) === String(user?._id)) ? 'bg-indigo-500/15 border-indigo-500/40' : 'bg-white/5 hover:bg-white/10 border-white/10'}`}>
+                                                                <EmojiGlyph value={emojiStr} emojis={serverEmojis} /><span className="text-white/40">{r.users?.length || 0}</span>
                                                             </button>
                                                         );
                                                     })}
                                                 </div>
                                             )}
                                         </div>
-                                        <div className="absolute -top-3 right-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                                        {!isPending && (
+                                        <div className="absolute -top-3 right-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                                             <div className="flex items-center bg-dark-800 rounded-lg border border-white/10 shadow-xl">
-                                                <button onClick={() => setShowEmojiPicker(showEmojiPicker === msg._id ? null : msg._id)}
-                                                    className="p-1.5 hover:bg-white/10 rounded-l-lg text-white/30 hover:text-white transition-colors" title="React"><FiSmile className="w-4 h-4" /></button>
-                                                <button onClick={() => openThread(msg)}
-                                                    className="p-1.5 hover:bg-white/10 text-white/30 hover:text-indigo-400 transition-colors" title="Thread"><FiMessageCircle className="w-4 h-4" /></button>
-                                                <button onClick={() => msg.isPinned ? handleUnpinMessage(msg._id) : handlePinMessage(msg._id)}
-                                                    className={`p-1.5 hover:bg-white/10 transition-colors ${msg.isPinned ? 'text-amber-400 hover:text-red-400' : 'text-white/30 hover:text-amber-400'}`}
-                                                    title={msg.isPinned ? 'Unpin' : 'Pin'}><FiBookmark className="w-4 h-4" /></button>
-                                                {(msg.sender?._id === user?._id || msg.sender === user?._id) && (
-                                                    <button onClick={() => { setEditingMsg(msg._id); setEditContent(msg.content); }}
-                                                        className="p-1.5 hover:bg-white/10 text-white/30 hover:text-white transition-colors" title="Edit"><FiEdit2 className="w-4 h-4" /></button>
+                                                {canPost && (
+                                                    <button onClick={() => setShowEmojiPicker(showEmojiPicker === msg._id ? null : msg._id)}
+                                                        className="p-1.5 hover:bg-white/10 rounded-l-lg text-white/30 hover:text-white transition-colors" title="React" aria-label="React"><FiSmile className="w-4 h-4" /></button>
                                                 )}
-                                                <button onClick={() => handleDeleteMessage(msg._id)}
-                                                    className="p-1.5 hover:bg-white/10 rounded-r-lg text-white/30 hover:text-red-400 transition-colors" title="Delete"><FiTrash2 className="w-4 h-4" /></button>
+                                                <button onClick={() => openThread(msg)}
+                                                    className="p-1.5 hover:bg-white/10 text-white/30 hover:text-indigo-400 transition-colors" title="Thread" aria-label="Open thread"><FiMessageCircle className="w-4 h-4" /></button>
+                                                <button onClick={() => setReminderFor(reminderFor === msg._id ? null : msg._id)}
+                                                    className="p-1.5 hover:bg-white/10 text-white/30 hover:text-amber-300 transition-colors" title="Remind me" aria-label="Remind me"><FiClock className="w-4 h-4" /></button>
+                                                {canModerate && (
+                                                    <button onClick={() => msg.isPinned ? handleUnpinMessage(msg._id) : handlePinMessage(msg._id)}
+                                                        className={`p-1.5 hover:bg-white/10 transition-colors ${msg.isPinned ? 'text-amber-400 hover:text-red-400' : 'text-white/30 hover:text-amber-400'}`}
+                                                        title={msg.isPinned ? 'Unpin' : 'Pin'} aria-label={msg.isPinned ? 'Unpin' : 'Pin'}><FiBookmark className="w-4 h-4" /></button>
+                                                )}
+                                                {isOwn && msg.type !== 'poll' && (
+                                                    <button onClick={() => { setEditingMsg(msg._id); setEditContent(msg.content); }}
+                                                        className="p-1.5 hover:bg-white/10 text-white/30 hover:text-white transition-colors" title="Edit" aria-label="Edit"><FiEdit2 className="w-4 h-4" /></button>
+                                                )}
+                                                {(isOwn || canModerate) && (
+                                                    <button onClick={() => handleDeleteMessage(msg._id, isOwn)}
+                                                        className="p-1.5 hover:bg-white/10 rounded-r-lg text-white/30 hover:text-red-400 transition-colors" title={isOwn ? 'Delete' : 'Delete (moderator)'} aria-label="Delete"><FiTrash2 className="w-4 h-4" /></button>
+                                                )}
                                             </div>
+                                            {reminderFor === msg._id && (
+                                                <ReminderMenu message={msg} channelId={currentChannel._id} onClose={() => setReminderFor(null)} />
+                                            )}
                                             {showEmojiPicker === msg._id && (
                                                 <div className="absolute top-8 right-0 sm:right-0 -right-4 z-50">
                                                     <div className="fixed inset-0" onClick={() => setShowEmojiPicker(null)} />
                                                     <div className="relative">
+                                                        {serverEmojis.length > 0 && (
+                                                            <div className="flex flex-wrap gap-1 p-2 mb-1 bg-dark-800 border border-white/10 rounded-lg max-w-[350px]">
+                                                                {serverEmojis.map(e => (
+                                                                    <button key={e._id || e.name} onClick={() => handleReaction(msg._id, `:${e.name}:`)} title={`:${e.name}:`} className="p-1 rounded hover:bg-white/10">
+                                                                        <img src={e.url} alt={e.name} className="w-6 h-6 object-contain" />
+                                                                    </button>
+                                                                ))}
+                                                            </div>
+                                                        )}
                                                         <EmojiPicker onEmojiClick={(emojiObject) => handleReaction(msg._id, emojiObject.emoji)} theme="dark" emojiStyle={EmojiStyle.NATIVE} />
                                                     </div>
                                                 </div>
                                             )}
                                         </div>
+                                        )}
                                     </div>
-                                ))}
+                                    );
+                                })}
                                 <div ref={messagesEndRef} />
                             </div>
 
@@ -1152,6 +1550,8 @@ export default function ChannelsPage() {
                                                         {m.user?.username || 'User'}
                                                         {m.role === 'owner' && <span className="ml-1 text-amber-400">👑</span>}
                                                         {m.role === 'admin' && <span className="ml-1 text-red-400">⚡</span>}
+                                                        {m.role === 'moderator' && <span className="ml-1 text-indigo-400" title="Moderator">⚔️</span>}
+                                                        {isTimedOut(m) && <span className="ml-1 text-[9px] px-1 rounded bg-amber-500/15 text-amber-400" title={`Timed out until ${new Date(m.timeoutUntil).toLocaleString()}`}>timed out</span>}
                                                     </p>
                                                 </div>
                                             ))}
@@ -1217,6 +1617,13 @@ export default function ChannelsPage() {
                             </AnimatePresence>
                         </div>
 
+                        {hasNewer && (
+                            <button onClick={jumpToPresent}
+                                className="mx-4 mb-1 flex items-center justify-center gap-2 rounded-lg bg-indigo-500/15 border border-indigo-500/30 px-3 py-1.5 text-xs text-indigo-200 hover:bg-indigo-500/25">
+                                You're viewing older messages <span className="font-semibold flex items-center gap-1">Jump to present <FiArrowDown className="w-3.5 h-3.5" /></span>
+                            </button>
+                        )}
+
                         {/* Typing Indicator */}
                         {currentChannel && typingUsers[currentChannel._id] && Object.keys(typingUsers[currentChannel._id]).length > 0 && (
                             <TypingIndicator users={Object.values(typingUsers[currentChannel._id]).map(u => ({ username: u }))} />
@@ -1239,6 +1646,19 @@ export default function ChannelsPage() {
                                     </motion.div>
                                 )}
                             </AnimatePresence>
+                            {upload && (
+                                <div className="mb-2 rounded-lg bg-white/5 border border-white/10 px-3 py-2" role="status" aria-live="polite">
+                                    <div className="flex justify-between text-[11px] text-white/50 mb-1"><span className="truncate">Uploading {upload.name}</span><span>{upload.progress}%</span></div>
+                                    <div className="h-1.5 rounded-full bg-white/10 overflow-hidden"><div className="h-full bg-indigo-500 transition-all" style={{ width: `${upload.progress}%` }} /></div>
+                                </div>
+                            )}
+                            {!canPost ? (
+                                <div className="bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm text-white/40 flex items-center gap-2">
+                                    {timedOut
+                                        ? <><FiClock className="w-4 h-4 text-amber-400" /> You are timed out until {new Date(myMember.timeoutUntil).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. You can still read messages.</>
+                                        : <><FiLock className="w-4 h-4" /> Only {currentChannel.postRole === 'moderator' ? 'moderators' : 'admins'} can post in #{currentChannel.name}.</>}
+                                </div>
+                            ) : (
                             <div className="bg-white/5 border border-white/10 rounded-xl flex items-center px-4 relative">
                                 <button onClick={() => { setShowInputEmojiPicker(!showInputEmojiPicker); setShowGifPicker(false); }} className="text-white/20 hover:text-amber-400 transition-colors mr-1 sm:mr-2 cursor-pointer flex-shrink-0" title="Emoji">
                                     <FiSmile className="w-5 h-5" />
@@ -1249,14 +1669,20 @@ export default function ChannelsPage() {
                                 <button onClick={() => router.push(`/server-games/${currentServer?._id}`)} className="hidden sm:flex text-white/20 hover:text-indigo-400 transition-colors mr-1 sm:mr-2 cursor-pointer flex-shrink-0" title="Server Games">
                                     <IoGameControllerOutline className="w-5 h-5" />
                                 </button>
-                                <FiPaperclip className="hidden sm:block w-5 h-5 text-white/20 cursor-pointer hover:text-white transition-colors flex-shrink-0" onClick={() => fileInputRef.current?.click()} title="Attach file" />
-                                <input ref={fileInputRef} type="file" className="hidden" onChange={handleFileUpload} />
-                                <input type="text" value={messageInput} onChange={handleTyping}
+                                <button onClick={() => fileInputRef.current?.click()} title="Attach files (or drag & drop / paste)" aria-label="Attach files"
+                                    className="text-white/20 hover:text-white transition-colors flex-shrink-0 mr-1 sm:mr-2"><FiPaperclip className="w-5 h-5" /></button>
+                                <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFileUpload} />
+                                <button onClick={() => setShowPollModal(true)} title="Create a poll" aria-label="Create a poll"
+                                    className="text-white/20 hover:text-indigo-400 transition-colors flex-shrink-0 mr-1 sm:mr-2"><FiBarChart2 className="w-5 h-5" /></button>
+                                <button onClick={() => setShowScheduleModal(true)} title="Schedule a message" aria-label="Schedule a message"
+                                    className="hidden sm:flex text-white/20 hover:text-amber-300 transition-colors flex-shrink-0"><FiClock className="w-5 h-5" /></button>
+                                <input type="text" value={messageInput} onChange={handleTyping} onPaste={handlePaste} maxLength={4000}
+                                    aria-label={`Message #${currentChannel.name}`}
                                     onKeyDown={(e) => {
                                         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSendMessage(); setShowMentions(false); setShowInputEmojiPicker(false); setShowGifPicker(false); }
                                         if (e.key === 'Escape') { setShowMentions(false); setShowInputEmojiPicker(false); setShowGifPicker(false); }
                                     }}
-                                    placeholder={`Message #${currentChannel.name}`} className="flex-1 bg-transparent py-3 px-3 text-sm outline-none text-white placeholder-white/30" />
+                                    placeholder={currentChannel.slowMode > 0 && !canModerate ? `Message #${currentChannel.name} · slow mode ${currentChannel.slowMode}s` : `Message #${currentChannel.name}`} className="flex-1 bg-transparent py-3 px-3 text-sm outline-none text-white placeholder-white/30" />
                                 <button onClick={handleSendMessage} className="text-white/20 hover:text-indigo-400 transition-colors flex-shrink-0 ml-1"><FiSend className="w-5 h-5" /></button>
                                 <VoiceRecorder onSend={async (blob) => {
                                     try {
@@ -1274,6 +1700,15 @@ export default function ChannelsPage() {
                                     <>
                                         <div className="fixed inset-0 z-40" onClick={() => setShowInputEmojiPicker(false)} />
                                         <div className="absolute bottom-16 left-4 z-50 shadow-2xl">
+                                            {serverEmojis.length > 0 && (
+                                                <div className="flex flex-wrap gap-1 p-2 mb-1 bg-dark-800 border border-white/10 rounded-lg max-w-[350px]">
+                                                    {serverEmojis.map(e => (
+                                                        <button key={e._id || e.name} onClick={() => { setMessageInput(prev => `${prev}:${e.name}: `); setShowInputEmojiPicker(false); }} title={`:${e.name}:`} className="p-1 rounded hover:bg-white/10">
+                                                            <img src={e.url} alt={e.name} className="w-6 h-6 object-contain" />
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            )}
                                             <EmojiPicker onEmojiClick={onEmojiClick} theme="dark" emojiStyle={EmojiStyle.NATIVE} />
                                         </div>
                                     </>
@@ -1291,6 +1726,7 @@ export default function ChannelsPage() {
                                     </>
                                 )}
                             </div>
+                            )}
                         </div>
                     </>
                 ) : (
@@ -1311,6 +1747,19 @@ export default function ChannelsPage() {
                     </div>
                 )}
             </div>
+
+            {/* ─── FEATURE MODALS ─── */}
+            <AnimatePresence>
+                {showPollModal && currentChannel && (
+                    <CreatePollModal onClose={() => setShowPollModal(false)}
+                        onCreate={async (poll) => Boolean(await createPoll(currentChannel._id, poll))} />
+                )}
+                {showScheduleModal && currentChannel && (
+                    <ScheduleModal channelId={currentChannel._id} channelName={currentChannel.name} initialContent={messageInput}
+                        onClose={() => setShowScheduleModal(false)} onScheduled={() => setMessageInput('')} />
+                )}
+                {historyFor && <EditHistoryModal messageId={historyFor} onClose={() => setHistoryFor(null)} />}
+            </AnimatePresence>
 
             {/* ─── CREATE SERVER MODAL ─── */}
             <AnimatePresence>

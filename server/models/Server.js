@@ -36,6 +36,20 @@ const serverSchema = new mongoose.Schema({
         },
         nickname: { type: String, default: '' },
         joinedAt: { type: Date, default: Date.now },
+        // Timed out: can read but not post until this time
+        timeoutUntil: Date,
+    }],
+    bans: [{
+        user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        reason: { type: String, maxlength: 300, default: '' },
+        bannedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        bannedAt: { type: Date, default: Date.now },
+    }],
+    emojis: [{
+        name: { type: String, required: true, match: /^[a-z0-9_]{2,32}$/ },
+        url: { type: String, required: true },
+        createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        createdAt: { type: Date, default: Date.now },
     }],
     channels: [{
         type: mongoose.Schema.Types.ObjectId,
@@ -129,5 +143,6 @@ serverSchema.index({ name: 'text', description: 'text' });
 serverSchema.index({ 'inviteLinks.code': 1 });
 serverSchema.index({ 'members.user': 1 });
 serverSchema.index({ isPublic: 1 });
+serverSchema.index({ 'bans.user': 1 });
 
 module.exports = mongoose.model('Server', serverSchema);

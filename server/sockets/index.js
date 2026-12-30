@@ -8,6 +8,8 @@ const gameSocket = require('./gameSocket');
 const callSocket = require('./callSocket');
 const streamSocket = require('./streamSocket');
 const { tokenBucket, MESSAGE_LIMIT } = require('../utils/socketRateLimit');
+const { invalidateChannelAccess } = require('../utils/channelAccess');
+const ServerModel = require('../models/Server');
 
 let io;
 
@@ -25,6 +27,7 @@ const attachRedisAdapter = async (ioServer) => {
     const sub = pub.duplicate();
     await Promise.all([pub.ping(), sub.ping()]);
     ioServer.adapter(createAdapter(pub, sub));
+    ioServer.multiInstance = true;
     logger.info('Socket.IO Redis adapter enabled (multi-instance mode)');
     return true;
 };
@@ -63,6 +66,11 @@ const initializeSocket = (server) => {
         // Set user online
         presenceSocket.handleConnect(io, socket);
 
+        // Server activity rooms: unread badges update for every channel of the user's servers
+        ServerModel.find({ 'members.user': socket.userId }).distinct('_id')
+            .then(ids => ids.forEach(id => socket.join(`server:${id}`)))
+            .catch(error => logger.error(`Server room join failed: ${error.message}`));
+
         // Register event handlers
         chatSocket(io, socket);
         gameSocket(io, socket);
@@ -98,6 +106,9 @@ const initializeSocket = (server) => {
             logger.error(`Socket error for ${socket.username}: ${error.message}`);
         });
     });
+
+    // Another instance changed someone's permissions (ban, timeout, role): drop our cached copy too
+    io.on('access:invalidate', (filter) => invalidateChannelAccess(filter || {}));
 
     logger.info('⚡ Socket.io initialized');
     return io;

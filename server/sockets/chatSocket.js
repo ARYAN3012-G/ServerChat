@@ -1,19 +1,101 @@
+const mongoose = require('mongoose');
 const Message = require('../models/Message');
 const Channel = require('../models/Channel');
+const Server = require('../models/Server');
 const { logger } = require('../config/logger');
 const { channelAccess } = require('../utils/channelAccess');
+const { emitToChannel } = require('../utils/broadcast');
+const {
+    ChatError, createMessage, editMessage, deleteMessage, setPinned, votePoll, markChannelRead,
+} = require('../services/messageService');
 
 module.exports = (io, socket) => {
+    const actor = () => ({ userId: socket.userId, username: socket.username, role: socket.role });
     // Authorization: may this socket read / write in the channel? (cached, see utils/channelAccess)
     const can = async (channelId, need) =>
         (await channelAccess(socket.userId, channelId, { role: socket.role }))[need];
     const deny = (event, channelId) =>
         socket.emit('chat:error', { event, channelId, message: 'You do not have access to this channel.' });
+    const reply = (ack, payload) => { if (typeof ack === 'function') ack(payload); };
+    // Report a failure through the ack if the client sent one, otherwise as a chat:error event
+    const fail = (event, error, ack, channelId) => {
+        const known = error instanceof ChatError;
+        if (!known) logger.error(`${event} failed: ${error.message}`);
+        const payload = {
+            ok: false, event, channelId, code: known ? error.code : 'ERROR',
+            message: known ? error.message : 'Something went wrong. Please try again.',
+            ...(error.retryAfter ? { retryAfter: error.retryAfter } : {}),
+            ...(error.until ? { until: error.until } : {}),
+        };
+        if (typeof ack === 'function') ack(payload);
+        else socket.emit('chat:error', payload);
+    };
     // Per-socket token bucket for message writes (see utils/socketRateLimit)
-    const throttled = (event) => {
+    const throttled = (event, ack) => {
         if (!socket.allowMessage || socket.allowMessage()) return false;
-        socket.emit('chat:error', { event, message: 'You are sending messages too fast. Please slow down.' });
+        const payload = { ok: false, event, code: 'RATE_LIMITED', retryAfter: 1, message: 'You are sending messages too fast. Please slow down.' };
+        if (typeof ack === 'function') ack(payload);
+        else socket.emit('chat:error', payload);
         return true;
+    };
+
+    // Simple command bot for channels named "integration"
+    const runBot = (populated, channelId, content, type, threadId) => {
+        if (threadId || type === 'system' || typeof content !== 'string') return;
+        Channel.findById(channelId).select('name').lean().then((channel) => {
+            if (channel?.name !== 'integration') return;
+            setTimeout(async () => {
+                let botReply = '';
+                const msgContent = content.toLowerCase().trim();
+
+                if (msgContent === '/help') {
+                    botReply = `🤖 **Available Commands:**\n\`/help\` - This menu\n\`/joke\` - Random joke\n\`/quote\` - Inspiration\n\`/flip\` - Flip a coin\n\`/roll\` - Roll a dice`;
+                } else if (msgContent === '/joke') {
+                    const jokes = [
+                        "Why do programmers prefer dark mode? Because light attracts bugs.",
+                        "There are 10 types of people in the world: those who understand binary, and those who don't.",
+                        "A SQL query goes into a bar, walks up to two tables and asks... 'Can I join you?'"
+                    ];
+                    botReply = `🤖 ${jokes[Math.floor(Math.random() * jokes.length)]}`;
+                } else if (msgContent === '/quote') {
+                    const quotes = [
+                        "The only way to do great work is to love what you do. - Steve Jobs",
+                        "Life is what happens when you're busy making other plans. - John Lennon",
+                        "The future belongs to those who believe in the beauty of their dreams. - Eleanor Roosevelt"
+                    ];
+                    botReply = `💬 *"${quotes[Math.floor(Math.random() * quotes.length)]}"*`;
+                } else if (msgContent === '/flip') {
+                    botReply = `🪙 The coin landed on: **${Math.random() > 0.5 ? 'Heads' : 'Tails'}**`;
+                } else if (msgContent.startsWith('/roll')) {
+                    const sides = parseInt(msgContent.split(' ')[1]) || 6;
+                    botReply = `🎲 You rolled a **${Math.floor(Math.random() * sides) + 1}** (1-${sides})`;
+                } else if (msgContent.includes('hello') || msgContent.includes('hi')) {
+                    botReply = `👋 Hello there <@${socket.userId}>! How can I help you today? Type \`/help\` to see what I can do.`;
+                } else {
+                    botReply = `🤖 I'm a simple integration bot. I don't understand "${content}". Try \`/help\` for a list of commands I do know!`;
+                }
+
+                try {
+                    const botMsg = await Message.create({
+                        content: botReply,
+                        sender: socket.userId,
+                        channel: channelId,
+                        type: 'system',
+                    });
+
+                    const popBotMsg = await Message.findById(botMsg._id).populate('sender', 'username avatar status');
+                    
+                    io.to(`channel:${channelId}`).emit('message:new', popBotMsg);
+                    
+                    await Channel.findByIdAndUpdate(channelId, {
+                        lastMessage: botMsg._id,
+                        lastActivity: new Date(),
+                    });
+                } catch (err) {
+                    logger.error(`Failed to send bot response: ${err.message}`);
+                }
+            }, 800);
+        }).catch(error => logger.error(`Bot lookup failed: ${error.message}`));
     };
 
     // Join a channel room (only channels the user may read)
@@ -205,184 +287,64 @@ module.exports = (io, socket) => {
         }
     });
 
-    // Send a message
-    socket.on('message:send', async (data) => {
+    // Send a message. With an ack callback the client learns the outcome:
+    //   { ok: true, message, duplicate }  or  { ok: false, code, message, retryAfter? }
+    // Retries carry the same clientId, so a message is stored at most once.
+    socket.on('message:send', async (data, ack) => {
+        const { channelId, content, type = 'text', attachments = [], replyTo, threadId, clientId } = data || {};
         try {
-            const { channelId, content, type = 'text', attachments = [], replyTo, threadId } = data || {};
-            if (throttled('message:send')) return;
-            if (!(await can(channelId, 'write'))) return deny('message:send', channelId);
-
-            const message = await Message.create({
-                content,
-                sender: socket.userId,
-                channel: channelId,
-                type,
-                attachments,
-                replyTo,
-                threadId,
+            if (throttled('message:send', ack)) return;
+            const { message, duplicate } = await createMessage(io, actor(), {
+                channelId, content, type, attachments, replyTo, threadId, clientId,
             });
-
-            const populated = await Message.findById(message._id)
-                .populate('sender', 'username avatar status')
-                .populate('replyTo', 'content sender');
-
-            // Update thread count
-            if (threadId) {
-                await Message.findByIdAndUpdate(threadId, { $inc: { threadCount: 1 } });
-            }
-
-            // Update channel last message
-            const channel = await Channel.findByIdAndUpdate(channelId, {
-                lastMessage: message._id,
-                lastActivity: new Date(),
-            }, { new: true });
-
-            if (channel && (channel.type === 'dm' || channel.type === 'group_dm')) {
-                channel.members.forEach(member => {
-                    io.to(`user:${member.user.toString()}`).emit('message:new', populated);
-                });
-            } else if (!threadId) {
-                // Only broadcast to main channel if NOT a thread reply
-                io.to(`channel:${channelId}`).emit('message:new', populated);
-            }
-            // Thread replies: don't emit message:new — client refreshes thread panel via openThread()
-
-            // --- @Mention Notifications ---
-            if (content) {
-                const mentionRegex = /@(\w+)/g;
-                let match;
-                const mentionedUsernames = [];
-                while ((match = mentionRegex.exec(content)) !== null) {
-                    mentionedUsernames.push(match[1]);
-                }
-                if (mentionedUsernames.length > 0) {
-                    const User = require('../models/User');
-                    const mentionedUsers = await User.find({ username: { $in: mentionedUsernames } }).select('_id username');
-                    for (const mentioned of mentionedUsers) {
-                        if (mentioned._id.toString() !== socket.userId) {
-                            io.to(`user:${mentioned._id.toString()}`).emit('notification:mention', {
-                                message: populated,
-                                channelId,
-                                channelName: channel?.name || 'general',
-                                serverId: channel?.server?.toString() || null,
-                                mentionedBy: socket.username,
-                                type: 'mention',
-                            });
-                        }
-                    }
-                }
-            }
-
-            // --- Bot Integration Logic ---
-            if (!threadId && channel.name === 'integration' && type !== 'system' && socket.userId) {
-                setTimeout(async () => {
-                    let botReply = '';
-                    const msgContent = content.toLowerCase().trim();
-
-                    if (msgContent === '/help') {
-                        botReply = `🤖 **Available Commands:**\n\`/help\` - This menu\n\`/joke\` - Random joke\n\`/quote\` - Inspiration\n\`/flip\` - Flip a coin\n\`/roll\` - Roll a dice`;
-                    } else if (msgContent === '/joke') {
-                        const jokes = [
-                            "Why do programmers prefer dark mode? Because light attracts bugs.",
-                            "There are 10 types of people in the world: those who understand binary, and those who don't.",
-                            "A SQL query goes into a bar, walks up to two tables and asks... 'Can I join you?'"
-                        ];
-                        botReply = `🤖 ${jokes[Math.floor(Math.random() * jokes.length)]}`;
-                    } else if (msgContent === '/quote') {
-                        const quotes = [
-                            "The only way to do great work is to love what you do. - Steve Jobs",
-                            "Life is what happens when you're busy making other plans. - John Lennon",
-                            "The future belongs to those who believe in the beauty of their dreams. - Eleanor Roosevelt"
-                        ];
-                        botReply = `💬 *"${quotes[Math.floor(Math.random() * quotes.length)]}"*`;
-                    } else if (msgContent === '/flip') {
-                        botReply = `🪙 The coin landed on: **${Math.random() > 0.5 ? 'Heads' : 'Tails'}**`;
-                    } else if (msgContent.startsWith('/roll')) {
-                        const sides = parseInt(msgContent.split(' ')[1]) || 6;
-                        botReply = `🎲 You rolled a **${Math.floor(Math.random() * sides) + 1}** (1-${sides})`;
-                    } else if (msgContent.includes('hello') || msgContent.includes('hi')) {
-                        botReply = `👋 Hello there <@${socket.userId}>! How can I help you today? Type \`/help\` to see what I can do.`;
-                    } else {
-                        botReply = `🤖 I'm a simple integration bot. I don't understand "${content}". Try \`/help\` for a list of commands I do know!`;
-                    }
-
-                    try {
-                        const botMsg = await Message.create({
-                            content: botReply,
-                            sender: socket.userId,
-                            channel: channelId,
-                            type: 'system',
-                        });
-
-                        const popBotMsg = await Message.findById(botMsg._id).populate('sender', 'username avatar status');
-                        
-                        io.to(`channel:${channelId}`).emit('message:new', popBotMsg);
-                        
-                        await Channel.findByIdAndUpdate(channelId, {
-                            lastMessage: botMsg._id,
-                            lastActivity: new Date(),
-                        });
-                    } catch (err) {
-                        logger.error(`Failed to send bot response: ${err.message}`);
-                    }
-                }, 800);
-            }
+            reply(ack, { ok: true, duplicate, message });
+            if (!duplicate) runBot(message, channelId, content, type, threadId);
         } catch (error) {
-            logger.error(`Message send error: ${error.message}`);
-            socket.emit('error', { message: 'Failed to send message' });
+            fail('message:send', error, ack, channelId);
         }
     });
 
-    // Edit a message
-    socket.on('message:edit', async (data) => {
+    // Create a poll: { channelId, question, options: [..], multi, durationHours, clientId }
+    socket.on('poll:create', async (data, ack) => {
+        const { channelId, clientId, ...poll } = data || {};
         try {
-            const { messageId, content } = data || {};
-            if (throttled('message:edit')) return;
-            const message = await Message.findOneAndUpdate(
-                { _id: messageId, sender: socket.userId },
-                { content, isEdited: true, editedAt: new Date() },
-                { new: true }
-            ).populate('sender', 'username avatar status');
-
-            if (message) {
-                // Route through user: rooms for DMs, channel: room for server channels
-                const channel = await Channel.findById(message.channel);
-                if (channel && (channel.type === 'dm' || channel.type === 'group_dm')) {
-                    channel.members.forEach(member => {
-                        io.to(`user:${member.user.toString()}`).emit('message:updated', message);
-                    });
-                } else {
-                    io.to(`channel:${message.channel}`).emit('message:updated', message);
-                }
-            }
+            if (throttled('poll:create', ack)) return;
+            const { message, duplicate } = await createMessage(io, actor(), { channelId, type: 'poll', clientId, poll });
+            reply(ack, { ok: true, duplicate, message });
         } catch (error) {
-            logger.error(`Message edit error: ${error.message}`);
+            fail('poll:create', error, ack, channelId);
         }
     });
 
-    // Delete a message
-    socket.on('message:delete', async (data) => {
+    // Vote (or un-vote) on a poll option: { messageId, option }
+    socket.on('poll:vote', async (data, ack) => {
         try {
-            const { messageId } = data;
-            const message = await Message.findOneAndUpdate(
-                { _id: messageId, sender: socket.userId },
-                { isDeleted: true, content: '[Message deleted]' },
-                { new: true }
-            );
-
-            if (message) {
-                // Route through user: rooms for DMs, channel: room for server channels
-                const channel = await Channel.findById(message.channel);
-                if (channel && (channel.type === 'dm' || channel.type === 'group_dm')) {
-                    channel.members.forEach(member => {
-                        io.to(`user:${member.user.toString()}`).emit('message:deleted', { messageId, channelId: message.channel });
-                    });
-                } else {
-                    io.to(`channel:${message.channel}`).emit('message:deleted', { messageId, channelId: message.channel });
-                }
-            }
+            if (throttled('poll:vote', ack)) return;
+            const poll = await votePoll(io, actor(), data || {});
+            reply(ack, { ok: true, poll });
         } catch (error) {
-            logger.error(`Message delete error: ${error.message}`);
+            fail('poll:vote', error, ack);
+        }
+    });
+
+    // Edit a message (own messages only; previous text goes to editHistory)
+    socket.on('message:edit', async (data, ack) => {
+        try {
+            if (throttled('message:edit', ack)) return;
+            const message = await editMessage(io, actor(), data || {});
+            reply(ack, { ok: true, message });
+        } catch (error) {
+            fail('message:edit', error, ack);
+        }
+    });
+
+    // Delete a message (own, or anyone's for server moderators)
+    socket.on('message:delete', async (data, ack) => {
+        try {
+            await deleteMessage(io, actor(), data || {});
+            reply(ack, { ok: true });
+        } catch (error) {
+            fail('message:delete', error, ack);
         }
     });
 
@@ -404,22 +366,43 @@ module.exports = (io, socket) => {
         });
     });
 
-    // Read receipts
+    // Read receipts ("Seen" ticks) for one message
     socket.on('message:read', async (data) => {
         try {
             const { channelId, messageId } = data || {};
             if (!(await can(channelId, 'read'))) return;
-            await Message.findOneAndUpdate({ _id: messageId, channel: channelId }, {
-                $addToSet: { readBy: { user: socket.userId, readAt: new Date() } }
-            });
-
-            socket.to(`channel:${channelId}`).emit('message:read', {
-                messageId,
-                userId: socket.userId,
-                channelId,
-            });
+            const updated = await Message.findOneAndUpdate(
+                { _id: messageId, channel: channelId, 'readBy.user': { $ne: socket.userId } },
+                { $push: { readBy: { user: socket.userId, readAt: new Date() } } },
+            ).select('_id');
+            if (!updated) return;
+            const channel = await Channel.findById(channelId).select('type members.user').lean();
+            emitToChannel(io, channel, 'message:read', { messageId, userId: socket.userId, channelId });
         } catch (error) {
             logger.error(`Read receipt error: ${error.message}`);
+        }
+    });
+
+    // Channel read up to now: clears its unread and mention badges on all of this user's devices
+    socket.on('channel:read', async (data, ack) => {
+        try {
+            const { channelId, messageId } = data || {};
+            await markChannelRead(actor(), channelId, messageId);
+            io.to(`user:${socket.userId}`).emit('channel:read', { channelId });
+            reply(ack, { ok: true });
+        } catch (error) {
+            fail('channel:read', error, ack, data?.channelId);
+        }
+    });
+
+    // Subscribe to a server's activity feed (unread badges) after joining or creating it
+    socket.on('server:subscribe', async (serverId) => {
+        try {
+            if (!mongoose.isValidObjectId(serverId)) return;
+            const isMember = await Server.exists({ _id: serverId, 'members.user': socket.userId });
+            if (isMember) socket.join(`server:${serverId}`);
+        } catch (error) {
+            logger.error(`Server subscribe error: ${error.message}`);
         }
     });
 
@@ -428,6 +411,7 @@ module.exports = (io, socket) => {
         try {
             const { messageId, emoji } = data || {};
             if (throttled('message:react')) return;
+            if (typeof emoji !== 'string' || !emoji || emoji.length > 40) return;
             const message = await Message.findById(messageId);
 
             if (!message) return;
@@ -435,7 +419,7 @@ module.exports = (io, socket) => {
 
             const existingReaction = message.reactions.find(r => r.emoji === emoji);
             if (existingReaction) {
-                const userIndex = existingReaction.users.indexOf(socket.userId);
+                const userIndex = existingReaction.users.findIndex(u => String(u) === socket.userId);
                 if (userIndex > -1) {
                     existingReaction.users.splice(userIndex, 1);
                     if (existingReaction.users.length === 0) {
@@ -445,55 +429,37 @@ module.exports = (io, socket) => {
                     existingReaction.users.push(socket.userId);
                 }
             } else {
+                if (message.reactions.length >= 20) return;
                 message.reactions.push({ emoji, users: [socket.userId] });
             }
 
             await message.save();
 
-            io.to(`channel:${message.channel}`).emit('message:reacted', {
-                messageId,
-                reactions: message.reactions,
-            });
+            const channel = await Channel.findById(message.channel).select('type members.user').lean();
+            emitToChannel(io, channel, 'message:reacted', { messageId, reactions: message.reactions });
         } catch (error) {
             logger.error(`Reaction error: ${error.message}`);
         }
     });
 
-    // Pin message
-    socket.on('message:pin', async (data) => {
+    // Pin / unpin (moderators in server channels; any participant in DMs)
+    socket.on('message:pin', async (data, ack) => {
         try {
-            const { messageId, channelId } = data || {};
-            if (throttled('message:pin')) return;
-            if (!(await can(channelId, 'write'))) return deny('message:pin', channelId);
-            const pinned = await Message.findOneAndUpdate({ _id: messageId, channel: channelId }, { isPinned: true }, { new: true });
-            if (!pinned) return;
-
-            await Channel.findByIdAndUpdate(channelId, {
-                $addToSet: { pinnedMessages: messageId }
-            });
-
-            io.to(`channel:${channelId}`).emit('message:pinned', { messageId, channelId });
+            if (throttled('message:pin', ack)) return;
+            await setPinned(io, actor(), { ...(data || {}), pinned: true });
+            reply(ack, { ok: true });
         } catch (error) {
-            logger.error(`Pin error: ${error.message}`);
+            fail('message:pin', error, ack, data?.channelId);
         }
     });
 
-    // Unpin message
-    socket.on('message:unpin', async (data) => {
+    socket.on('message:unpin', async (data, ack) => {
         try {
-            const { messageId, channelId } = data || {};
-            if (throttled('message:unpin')) return;
-            if (!(await can(channelId, 'write'))) return deny('message:unpin', channelId);
-            const unpinned = await Message.findOneAndUpdate({ _id: messageId, channel: channelId }, { isPinned: false }, { new: true });
-            if (!unpinned) return;
-
-            await Channel.findByIdAndUpdate(channelId, {
-                $pull: { pinnedMessages: messageId }
-            });
-
-            io.to(`channel:${channelId}`).emit('message:unpinned', { messageId, channelId });
+            if (throttled('message:unpin', ack)) return;
+            await setPinned(io, actor(), { ...(data || {}), pinned: false });
+            reply(ack, { ok: true });
         } catch (error) {
-            logger.error(`Unpin error: ${error.message}`);
+            fail('message:unpin', error, ack, data?.channelId);
         }
     });
 

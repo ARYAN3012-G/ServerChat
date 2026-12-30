@@ -58,8 +58,16 @@ const channelSchema = new mongoose.Schema({
         default: 'General',
     },
     slowMode: {
-        type: Number,  // seconds between messages
+        type: Number,  // seconds between messages (moderators are exempt)
         default: 0,
+        min: 0,
+        max: 21600,
+    },
+    // Lowest server role allowed to post here ('admin' = announcement channel)
+    postRole: {
+        type: String,
+        enum: ['member', 'moderator', 'admin', 'owner'],
+        default: 'member',
     },
     lastMessage: {
         type: mongoose.Schema.Types.ObjectId,

@@ -6,7 +6,8 @@ import dynamic from 'next/dynamic';
 import { motion, AnimatePresence } from 'framer-motion';
 import { FiArrowLeft, FiSend, FiSearch, FiMessageSquare, FiPlus, FiX, FiPaperclip, FiPhone, FiVideo, FiSmile, FiMenu, FiCheck, FiImage, FiSettings, FiLogOut } from 'react-icons/fi';
 import { useSelector, useDispatch } from 'react-redux';
-import { setMessages, addMessage } from '../../redux/chatSlice';
+import { setMessages, addMessage, setViewingChannel } from '../../redux/chatSlice';
+import DeliveryStatus from '../../components/chat/DeliveryStatus';
 import { useAuth } from '../../hooks/useAuth';
 import { useSocket } from '../../hooks/useSocket';
 import { useCall } from '../../components/CallProvider';
@@ -30,7 +31,7 @@ export default function DMsPage() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const { user, isAuthenticated, loading, logout } = useAuth();
-    const { sendMessage, reactToMessage } = useSocket();
+    const { sendMessage, reactToMessage, retryMessage, discardFailedMessage, markMessageRead } = useSocket();
     const { initiateCall } = useCall() || {};
 
     const dispatch = useDispatch();
@@ -82,6 +83,21 @@ export default function DMsPage() {
             }
         }
     }, [searchParams, conversations]);
+
+    // Only this conversation's live messages go into the timeline
+    useEffect(() => {
+        dispatch(setViewingChannel(selectedConvo?._id));
+        return () => { dispatch(setViewingChannel(null)); };
+    }, [selectedConvo?._id]);
+
+    // "Seen" receipt for the latest message from the other person while the conversation is open
+    useEffect(() => {
+        const last = messages[messages.length - 1];
+        if (!selectedConvo?._id || !last || last.status || document.hidden) return;
+        if (String(last.sender?._id || last.sender) === String(user?._id)) return;
+        if ((last.readBy || []).some(r => String(r.user?._id || r.user) === String(user?._id))) return;
+        markMessageRead(selectedConvo._id, last._id);
+    }, [messages, selectedConvo?._id]);
 
     useEffect(() => {
         if (selectedConvo) {
@@ -502,11 +518,7 @@ export default function DMsPage() {
                                                 </span>
                                                 <span className="text-[10px] text-white/20 flex items-center gap-1">
                                                     {new Date(msg.createdAt || Date.now()).toLocaleTimeString()}
-                                                    {isMine && msg.readBy?.length > 0 && (
-                                                        <span className="text-indigo-400 flex" title="Read">
-                                                            <FiCheck className="w-2.5 h-2.5 -mr-1" /><FiCheck className="w-2.5 h-2.5" />
-                                                        </span>
-                                                    )}
+                                                    <DeliveryStatus message={msg} userId={user?._id} onRetry={retryMessage} onDiscard={discardFailedMessage} />
                                                 </span>
                                             </div>
                                             <div className={`flex flex-col gap-1 mt-1 ${isMine ? 'items-end' : 'items-start'}`}>

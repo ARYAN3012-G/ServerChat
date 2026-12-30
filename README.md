@@ -13,7 +13,7 @@
 | Scale tested | **1,000 concurrent users**, 38.6K message deliveries/s, **p95 33 ms** on 2 instances ([load test](loadtest/README.md)) |
 | Horizontal scaling | Socket.IO **Redis adapter** + **Nginx** load balancing across API instances |
 | Security | Channel-level authorization on every REST route and socket event, JWT, TOTP 2FA, OAuth, rate limits |
-| Quality | Jest test suite (REST + Socket.IO + unit) on in-memory MongoDB, run in **GitHub Actions** |
+| Quality | 38 Jest tests (REST + Socket.IO + unit) on in-memory MongoDB, run in **GitHub Actions** |
 | Codebase | 122 REST endpoints · 58 Socket.IO events · 14 MongoDB collections |
 
 ---
@@ -25,6 +25,17 @@
 - **Voice & video calls**: WebRTC with screen sharing (signalling over Socket.IO, STUN/TURN)
 - **Typing indicators, read receipts, presence** (online users tracked in Redis)
 - **Message search** limited to channels the user can read
+- **Reliable delivery**: each message has a client id; the server acknowledges it, retries are
+  de-duplicated, and the UI shows sending / sent / seen, with Retry when a send fails
+- **Offline catch-up**: reconnects automatically and fetches anything missed while offline
+- **Unread badges and @mentions** (`@user`, `@everyone`, `@here`) per channel and per server
+- **Infinite scroll and jump to message** (cursor-based paging, deep links to one message)
+- **Polls** (single or multiple choice, optional closing time) with live results
+- **Scheduled messages and personal reminders** ("remind me about this message")
+- **Link previews** (Open Graph; fetched server-side with SSRF protection)
+- **Custom server emoji**, **edit history**, drag-and-drop / paste uploads with progress
+- **Browser push notifications** (Web Push, only sent when you're offline) and an
+  **installable PWA** with an offline page
 
 ### 🎮 Entertainment
 - **Games** (16 types, e.g. multiplayer chess validated server-side with chess.js, quiz, Connect 4)
@@ -39,6 +50,9 @@
 
 ### 👑 Administration and support
 - Admin dashboard, ban/unban with audit log, owner/admin/moderator/member roles
+- **Server moderation**: role hierarchy (no one can act on an equal or higher role), kick, ban,
+  timeout, slow mode, announcement channels (who may post), and a per-server **audit log**
+- **Invite links** with expiry and use limits, listed and revocable by admins
 - **Gemini support assistant** with a "talk to a human" hand-off to admins
 
 ---
@@ -167,6 +181,15 @@ Socket.IO server on a random port. The suite covers:
 - **Real-time**: delivery to channel members and to DM participants only
 - **Rate limiting**: REST 429s and the socket token bucket
 - **Health check**
+- **Chat features**: acknowledged sends and duplicate retries, slow mode, timeouts, bans (with
+  room eviction), role hierarchy, announcement channels, unread and mention counts (no leaks to
+  non-readers), cursor paging, edit history, polls, the scheduler (each item sent exactly once),
+  link-preview SSRF guards, custom emoji, invites, push
+
+38 tests in 4 suites. A browser test (Puppeteer, two users) was also run against a local
+build: unread and mention badges, seen receipts, live polls, link previews, custom emoji,
+edit history, jump to message, scheduled messages, reminders, announcement lock, timeout,
+admin tabs, and offline catch-up all passed (18/18).
 
 CI (`.github/workflows/ci.yml`) runs the server tests and a production build of the client on
 every push and pull request.
@@ -206,6 +229,7 @@ curl localhost:5000/api/health   # {"status":"ok","checks":{"db":"up","redis":"u
 | `JWT_SECRET`, `JWT_REFRESH_SECRET`, `SESSION_SECRET` | Token and session signing (required in production) |
 | `SOCKET_ADAPTER=redis` | Share Socket.IO rooms across instances |
 | `CLIENT_URL` | Allowed CORS origin |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browser push (generate with `npx web-push generate-vapid-keys`; push is off without them) |
 | Cloudinary, Razorpay, OAuth, Gemini keys | Optional integrations |
 
 ---
@@ -220,6 +244,13 @@ curl localhost:5000/api/health   # {"status":"ok","checks":{"db":"up","redis":"u
 | `GET /api/messages/channel/:id` | Channel history (read access required) |
 | `POST /api/messages/channel/:id` | Post a message (write access, 5/s) |
 | `GET /api/messages/search?q=` | Search within readable channels |
+| `GET /api/messages/channel/:id?before=&after=&around=` | Cursor paging and jump to message |
+| `GET /api/messages/unread`, `POST /api/messages/channel/:id/read` | Unread and mention counts |
+| `GET /api/messages/:id/history`, `POST /api/messages/:id/vote` | Edit history, poll votes |
+| `POST/GET/DELETE /api/scheduled` | Scheduled messages and reminders |
+| `POST /api/servers/:id/members/:userId/timeout`, `GET/POST/DELETE /api/servers/:id/bans` | Moderation |
+| `GET /api/servers/:id/audit-log`, `/invites`, `/emojis` | Audit log, invite and emoji management |
+| `GET /api/push/public-key`, `POST /api/push/subscribe` | Web Push |
 | `POST /api/friends/request` | Friend request |
 | `GET /api/admin/dashboard` | Admin analytics |
 | `GET /api/health` | Liveness and dependency status (503 if MongoDB is down) |
@@ -230,7 +261,12 @@ curl localhost:5000/api/health   # {"status":"ok","checks":{"db":"up","redis":"u
 |-------|-----------|---------|
 | `channel:join` | Client → Server | Subscribe to a channel (read access required) |
 | `message:send` / `message:new` | Client → Server / Server → Client | Send and receive messages |
-| `chat:error` | Server → Client | Action refused (no access or rate limited) |
+| `chat:error` | Server → Client | Action refused, with a code (`FORBIDDEN`, `TIMED_OUT`, `SLOW_MODE`, `RATE_LIMITED`, …) |
+| `channel:activity`, `channel:read` | Server → Client | Unread badges across a server |
+| `poll:create`, `poll:vote` / `poll:updated` | Bidirectional | Polls |
+| `message:preview` | Server → Client | Link preview ready |
+| `reminder`, `scheduled:sent`, `scheduled:failed` | Server → Client | Scheduler results |
+| `server:kicked`, `server:banned`, `server:timeout`, `server:emojis`, `channel:updated` | Server → Client | Moderation and settings changes |
 | `typing:start/stop`, `message:read` | Bidirectional | Typing indicators, read receipts |
 | `presence:online/offline` | Server → Client | User status |
 | `voice:*`, `call:*` | Bidirectional | WebRTC signalling |

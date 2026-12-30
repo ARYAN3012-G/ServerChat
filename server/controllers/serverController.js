@@ -3,6 +3,9 @@ const Channel = require('../models/Channel');
 const JoinRequest = require('../models/JoinRequest');
 const { logger } = require('../config/logger');
 const { getIO } = require('../sockets');
+const { ROLES, atLeast, outranks, memberOf, isBanned } = require('../utils/permissions');
+const { audit, invalidateEverywhere } = require('../services/audit');
+const { evictFromServerRooms } = require('./moderationController');
 
 // Create a new server
 exports.createServer = async (req, res, next) => {
@@ -97,7 +100,14 @@ exports.getServer = async (req, res, next) => {
             return res.status(403).json({ message: 'You are not a member of this server' });
         }
 
-        res.json(server);
+        // Ban list and invite links are for admins only
+        const me = memberOf(server, req.user._id);
+        const body = server.toObject();
+        if (!me || !atLeast(me.role, 'admin')) {
+            delete body.bans;
+            body.inviteLinks = (body.inviteLinks || []).filter(l => String(l.createdBy) === String(req.user._id));
+        }
+        res.json(body);
     } catch (error) {
         next(error);
     }
@@ -128,6 +138,10 @@ exports.joinServer = async (req, res, next) => {
 
         if (!server) {
             return res.status(404).json({ message: 'Invalid invite code' });
+        }
+
+        if (isBanned(server, req.user._id)) {
+            return res.status(403).json({ message: 'You are banned from this server' });
         }
 
         // Check if already a member
@@ -179,6 +193,7 @@ exports.joinServer = async (req, res, next) => {
         try {
             const io = getIO();
             if (io) {
+                io.in(`user:${req.user._id}`).socketsJoin(`server:${server._id}`);
                 const channelIds = populated.channels.map(ch => ch._id.toString());
                 channelIds.forEach(chId => {
                     io.to(`channel:${chId}`).emit('server:member-joined', {
@@ -216,6 +231,8 @@ exports.leaveServer = async (req, res, next) => {
         server.members = server.members.filter(m => m.user.toString() !== req.user._id.toString());
         server.memberCount = Math.max(0, server.memberCount - 1);
         await server.save();
+        invalidateEverywhere(getIO(), { userId: String(req.user._id) });
+        await evictFromServerRooms(server, req.user._id);
 
         res.json({ message: 'Left server successfully' });
     } catch (error) {
@@ -285,14 +302,18 @@ exports.createInvite = async (req, res, next) => {
             return res.status(403).json({ message: 'You are not a member of this server' });
         }
 
-        const { expiresIn, maxUses } = req.body;
-        let expiresAt = null;
-        if (expiresIn) {
-            expiresAt = new Date(Date.now() + expiresIn * 60 * 60 * 1000); // hours
+        const expiresIn = Number(req.body?.expiresIn) || 0;     // hours, 0 = never
+        const maxUses = Math.floor(Number(req.body?.maxUses) || 0); // 0 = unlimited
+        if (expiresIn < 0 || expiresIn > 24 * 30 || maxUses < 0 || maxUses > 1000) {
+            return res.status(400).json({ message: 'Invites can last up to 30 days and allow up to 1000 uses' });
         }
+        const activeMine = server.inviteLinks.filter(l => String(l.createdBy) === String(req.user._id)).length;
+        if (activeMine >= 20) return res.status(400).json({ message: 'You already have 20 invites; revoke some first' });
+        const expiresAt = expiresIn ? new Date(Date.now() + expiresIn * 60 * 60 * 1000) : null;
 
         const code = server.createInvite(req.user._id, { expiresAt, maxUses });
         await server.save();
+        await audit(server._id, req.user._id, 'invite.create', { details: { code, expiresIn, maxUses } });
 
         res.json({
             code,
@@ -344,6 +365,7 @@ exports.updateMemberRole = async (req, res, next) => {
         }
 
         const { userId, role } = req.body;
+        if (!ROLES.includes(role)) return res.status(400).json({ message: 'Unknown role' });
         if (role === 'owner') {
             return res.status(400).json({ message: 'Cannot assign owner role this way' });
         }
@@ -352,9 +374,16 @@ exports.updateMemberRole = async (req, res, next) => {
         if (!target) {
             return res.status(404).json({ message: 'User not found in server' });
         }
+        // Hierarchy: you can only change members below you, and only to a role below yours
+        if (!outranks(requester.role, target.role) || !outranks(requester.role, role)) {
+            return res.status(403).json({ message: 'You can only assign roles below your own, to members below you' });
+        }
 
+        const previous = target.role;
         target.role = role;
         await server.save();
+        invalidateEverywhere(getIO(), { userId: String(userId) });
+        await audit(server._id, req.user._id, 'member.role', { target: userId, details: { from: previous, to: role } });
 
         res.json({ message: `Role updated to ${role}` });
     } catch (error) {
@@ -455,10 +484,18 @@ exports.kickMember = async (req, res, next) => {
         if (userId === server.owner.toString()) {
             return res.status(400).json({ message: 'Cannot kick the owner' });
         }
+        const target = memberOf(server, userId);
+        if (!target) return res.status(404).json({ message: 'User not found in server' });
+        if (!outranks(requester.role, target.role)) {
+            return res.status(403).json({ message: 'You can only kick members ranked below you' });
+        }
 
         server.members = server.members.filter(m => m.user.toString() !== userId);
         server.memberCount = Math.max(0, server.memberCount - 1);
         await server.save();
+        invalidateEverywhere(getIO(), { userId: String(userId) });
+        await evictFromServerRooms(server, userId);
+        await audit(server._id, req.user._id, 'member.kick', { target: userId, details: { reason: String(req.body?.reason || '').slice(0, 300) } });
 
         // Notify kicked user via socket
         try {
@@ -552,6 +589,10 @@ exports.approveJoinRequest = async (req, res, next) => {
         }
         if (joinReq.status !== 'pending') {
             return res.status(400).json({ message: 'Request already processed' });
+        }
+
+        if (isBanned(server, joinReq.user)) {
+            return res.status(400).json({ message: 'This user is banned from the server' });
         }
 
         // Check if already a member (edge case: joined via another invite)

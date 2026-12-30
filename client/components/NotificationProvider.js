@@ -8,6 +8,7 @@ import { setCurrentChannel } from '../redux/chatSlice';
 import { setCurrentServer } from '../redux/serverSlice';
 import api from '../services/api';
 import toast from 'react-hot-toast';
+import { registerServiceWorker } from '../hooks/usePush';
 
 export default function NotificationProvider() {
     const { user } = useSelector(state => state.auth);
@@ -15,6 +16,9 @@ export default function NotificationProvider() {
     const router = useRouter();
     const audioContextRef = useRef(null);
     const hasPermission = useRef(false);
+
+    // Service worker: push notifications, installable app, offline page
+    useEffect(() => { registerServiceWorker(); }, []);
 
     // Request browser notification permission on mount
     useEffect(() => {
@@ -30,7 +34,16 @@ export default function NotificationProvider() {
     }, []);
 
     // Navigate to a specific server + channel
-    const navigateToChannel = useCallback(async (serverId, channelId) => {
+    const navigateToChannel = useCallback(async (serverId, channelId, messageId) => {
+        // Jump to one message: the channels page opens the right server/channel itself
+        if (messageId && channelId) {
+            if (window.location.pathname === '/channels') {
+                window.dispatchEvent(new CustomEvent('serverchat:open', { detail: { channelId, messageId } }));
+            } else {
+                router.push(`/channels?channel=${channelId}&message=${messageId}`);
+            }
+            return;
+        }
         try {
             if (serverId) {
                 // Fetch full server details and set it as current
@@ -54,15 +67,25 @@ export default function NotificationProvider() {
                     }
                 }
             } else if (channelId) {
-                // DM or no server — just set the channel
+                // No server given: look the channel up (it may still belong to a server)
                 try {
-                    const { data: channelData } = await api.get(`/channels/${channelId}`);
+                    const { data } = await api.get(`/channels/${channelId}`);
+                    const channelData = data.channel || data;
+                    const channelServer = channelData.server?._id || channelData.server;
+                    if (channelData.type === 'dm' || channelData.type === 'group_dm') {
+                        router.push(`/dms?open=${channelId}`);
+                        return;
+                    }
+                    if (channelServer) {
+                        const { data: serverData } = await api.get(`/servers/${channelServer}`);
+                        dispatch(setCurrentServer(serverData));
+                    }
                     dispatch(setCurrentChannel(channelData));
                 } catch (e) { /* ignore */ }
             }
 
-            // Navigate to channels page
-            router.push('/channels');
+            // Navigate to channels page (optionally scrolling to one message)
+            router.push(messageId ? `/channels?message=${messageId}` : '/channels');
         } catch (e) {
             console.error('Failed to navigate to mention:', e);
             // At least navigate to channels
@@ -161,45 +184,17 @@ export default function NotificationProvider() {
             const senderId = message.sender?._id || message.sender;
             if (senderId === user._id) return;
 
-            // Check if user is mentioned
+            // Mentions are announced by the targeted notification:mention event below
             const isMentioned = message.content?.includes(`@${user.username}`);
-            
-            if (isMentioned) {
-                playSound('mention');
-                const senderName = message.sender?.username || 'Someone';
-                toast(
-                    (t) => (
-                        <div
-                            onClick={() => { toast.dismiss(t.id); navigateToChannel(null, message.channel); }}
-                            style={{ cursor: 'pointer' }}
-                        >
-                            <strong>🔔 {senderName}</strong> mentioned you!
-                            <p style={{ fontSize: '12px', opacity: 0.6, marginTop: '2px' }}>
-                                {message.content?.length > 60 ? message.content.slice(0, 60) + '…' : message.content}
-                            </p>
-                            <p style={{ fontSize: '10px', opacity: 0.4, marginTop: '4px' }}>Tap to go there →</p>
-                        </div>
-                    ),
-                    {
-                        style: { background: '#1a1b2e', color: '#fff', border: '1px solid rgba(99, 102, 241, 0.3)' },
-                        duration: 6000,
-                    }
-                );
-                showBrowserNotification(
-                    `@${user.username} mentioned by ${senderName}`,
-                    message.content?.length > 100 ? message.content.slice(0, 100) + '…' : message.content,
-                    null,
-                    () => navigateToChannel(null, message.channel)
-                );
-            } else {
-                playSound('message');
-                const senderName = message.sender?.username || 'Someone';
-                const content = message.content || (message.attachments?.length > 0 ? '📎 Sent an attachment' : 'Sent a message');
-                showBrowserNotification(
-                    `New message from ${senderName}`,
-                    content.length > 100 ? content.slice(0, 100) + '…' : content
-                );
-            }
+            if (isMentioned) return;
+
+            playSound('message');
+            const senderName = message.sender?.username || 'Someone';
+            const content = message.content || (message.attachments?.length > 0 ? '📎 Sent an attachment' : 'Sent a message');
+            showBrowserNotification(
+                `New message from ${senderName}`,
+                content.length > 100 ? content.slice(0, 100) + '…' : content
+            );
         };
 
         // Targeted @mention notification (from server — works even in other channels)
@@ -241,14 +236,33 @@ export default function NotificationProvider() {
             playSound('mention'); // Use urgent tone for calls
         };
 
+        // A reminder the user set ("remind me in 1 hour")
+        const handleReminder = ({ note, messagePreview, channelId, messageId }) => {
+            playSound('mention');
+            const text = note || messagePreview || 'You asked to be reminded';
+            toast(
+                (t) => (
+                    <div onClick={() => { toast.dismiss(t.id); navigateToChannel(null, channelId, messageId); }} style={{ cursor: 'pointer' }}>
+                        <strong>⏰ Reminder</strong>
+                        <p style={{ fontSize: '12px', opacity: 0.7, marginTop: '2px' }}>{text.length > 80 ? text.slice(0, 80) + '…' : text}</p>
+                        {messageId && <p style={{ fontSize: '10px', opacity: 0.4, marginTop: '4px' }}>Tap to open the message →</p>}
+                    </div>
+                ),
+                { style: { background: '#1a1b2e', color: '#fff', border: '1px solid rgba(245, 158, 11, 0.4)' }, duration: 15000 }
+            );
+            showBrowserNotification('⏰ Reminder', text, null, () => navigateToChannel(null, channelId, messageId));
+        };
+
         socket.on('message:new', handleNewMessage);
         socket.on('notification:mention', handleMentionNotification);
         socket.on('call:incoming', handleIncomingCall);
+        socket.on('reminder', handleReminder);
 
         return () => {
             socket.off('message:new', handleNewMessage);
             socket.off('notification:mention', handleMentionNotification);
             socket.off('call:incoming', handleIncomingCall);
+            socket.off('reminder', handleReminder);
         };
     }, [user, playSound, showBrowserNotification, navigateToChannel]);
 

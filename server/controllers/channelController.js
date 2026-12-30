@@ -2,6 +2,8 @@ const Channel = require('../models/Channel');
 const Message = require('../models/Message');
 const Server = require('../models/Server');
 const { getIO } = require('../sockets');
+const { atLeast, memberOf } = require('../utils/permissions');
+const { audit, invalidateEverywhere } = require('../services/audit');
 
 // Create channel
 exports.createChannel = async (req, res, next) => {
@@ -91,28 +93,54 @@ exports.getChannel = async (req, res, next) => {
 // Update channel
 exports.updateChannel = async (req, res, next) => {
     try {
-        const { name, description, isPrivate, category, slowMode } = req.body;
+        const { name, description, isPrivate, category, slowMode, postRole } = req.body;
         const channel = await Channel.findById(req.params.id);
 
         if (!channel) {
             return res.status(404).json({ message: 'Channel not found' });
         }
 
-        // Check permissions
-        const member = channel.members.find(m => m.user.toString() === req.user._id.toString());
-        if (!member || !['owner', 'admin'].includes(member.role)) {
+        // Check permissions: server admins for server channels, channel admins otherwise
+        let allowed;
+        if (channel.server) {
+            const server = await Server.findById(channel.server).select('members.user members.role').lean();
+            allowed = atLeast(memberOf(server, req.user._id)?.role, 'admin');
+        } else {
+            const member = channel.members.find(m => m.user.toString() === req.user._id.toString());
+            allowed = member && ['owner', 'admin'].includes(member.role);
+        }
+        if (!allowed) {
             return res.status(403).json({ message: 'Not authorized' });
         }
 
         const updates = {};
-        if (name) updates.name = name;
-        if (description !== undefined) updates.description = description;
-        if (isPrivate !== undefined) updates.isPrivate = isPrivate;
-        if (category) updates.category = category;
-        if (slowMode !== undefined) updates.slowMode = slowMode;
+        if (name) updates.name = String(name).slice(0, 100);
+        if (description !== undefined) updates.description = String(description).slice(0, 500);
+        if (isPrivate !== undefined) updates.isPrivate = Boolean(isPrivate);
+        if (category) updates.category = String(category).slice(0, 50);
+        if (slowMode !== undefined) {
+            const seconds = Number(slowMode);
+            if (!Number.isInteger(seconds) || seconds < 0 || seconds > 21600) {
+                return res.status(400).json({ message: 'Slow mode must be 0 to 21600 seconds' });
+            }
+            updates.slowMode = seconds;
+        }
+        if (postRole !== undefined) {
+            if (!channel.server) return res.status(400).json({ message: 'Posting roles apply to server channels only' });
+            if (!['member', 'moderator', 'admin', 'owner'].includes(postRole)) return res.status(400).json({ message: 'Unknown role' });
+            updates.postRole = postRole;
+        }
 
-        const updated = await Channel.findByIdAndUpdate(req.params.id, updates, { new: true })
+        const updated = await Channel.findByIdAndUpdate(req.params.id, updates, { new: true, runValidators: true })
             .populate('members.user', 'username avatar status');
+
+        if (updates.isPrivate !== undefined || updates.postRole !== undefined || updates.slowMode !== undefined) {
+            invalidateEverywhere(getIO(), { channelId: String(channel._id) });
+        }
+        if (channel.server) {
+            await audit(channel.server, req.user._id, 'channel.update', { channel: channel._id, details: updates });
+            getIO()?.to(`server:${channel.server}`).emit('channel:updated', { serverId: String(channel.server), channel: updated });
+        }
 
         res.json({ channel: updated });
     } catch (error) {
