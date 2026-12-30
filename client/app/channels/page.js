@@ -37,6 +37,7 @@ import LinkPreviewCard from '../../components/chat/LinkPreviewCard';
 import PollCard from '../../components/chat/PollCard';
 import DeliveryStatus from '../../components/chat/DeliveryStatus';
 import { ReminderMenu } from '../../components/chat/ScheduleModal';
+import ComposerTools from '../../components/chat/ComposerTools';
 const CreatePollModal = dynamic(() => import('../../components/chat/CreatePollModal'), { ssr: false });
 const ScheduleModal = dynamic(() => import('../../components/chat/ScheduleModal'), { ssr: false });
 const EditHistoryModal = dynamic(() => import('../../components/chat/EditHistoryModal'), { ssr: false });
@@ -1256,8 +1257,8 @@ export default function ChannelsPage() {
                                     <FiMenu className="w-5 h-5" />
                                 </button>
                                 <FiHash className="w-5 h-5 text-white/20 shrink-0" />
-                                <span className="font-bold truncate">{currentChannel.name}</span>
-                                {currentChannel.description && <span className="text-sm text-white/30 ml-2 border-l border-white/10 pl-2">{currentChannel.description}</span>}
+                                <span className="font-bold truncate lg:shrink-0 lg:max-w-[14rem]">{currentChannel.name}</span>
+                                {currentChannel.description && <span className="hidden lg:block text-sm text-white/30 ml-2 border-l border-white/10 pl-2 truncate min-w-0" title={currentChannel.description}>{currentChannel.description}</span>}
                             </div>
                             <div className="flex items-center gap-2 sm:gap-3">
                                 <FiPhone className="hidden sm:block w-4 h-4 sm:w-[18px] sm:h-[18px] text-white/20 cursor-pointer hover:text-emerald-400 transition-colors" title="Voice Call"
@@ -1659,31 +1660,27 @@ export default function ChannelsPage() {
                                         : <><FiLock className="w-4 h-4" /> Only {currentChannel.postRole === 'moderator' ? 'moderators' : 'admins'} can post in #{currentChannel.name}.</>}
                                 </div>
                             ) : (
-                            <div className="bg-white/5 border border-white/10 rounded-xl flex items-center px-4 relative">
-                                <button onClick={() => { setShowInputEmojiPicker(!showInputEmojiPicker); setShowGifPicker(false); }} className="text-white/20 hover:text-amber-400 transition-colors mr-1 sm:mr-2 cursor-pointer flex-shrink-0" title="Emoji">
+                            <div className="bg-white/5 border border-white/10 rounded-xl flex items-center pl-2 pr-2 sm:pl-3 sm:pr-3 relative min-w-0">
+                                <ComposerTools tools={[
+                                    { key: 'gif', label: 'GIF', hover: 'hover:text-emerald-400', icon: <MdGif className="w-7 h-7" />, onClick: () => { setShowGifPicker(v => !v); setShowInputEmojiPicker(false); } },
+                                    { key: 'poll', label: 'Create a poll', hover: 'hover:text-indigo-400', icon: <FiBarChart2 className="w-5 h-5" />, onClick: () => setShowPollModal(true) },
+                                    { key: 'schedule', label: 'Schedule a message', hover: 'hover:text-amber-300', icon: <FiClock className="w-5 h-5" />, onClick: () => setShowScheduleModal(true) },
+                                    { key: 'games', label: 'Server games', hover: 'hover:text-indigo-400', icon: <IoGameControllerOutline className="w-5 h-5" />, onClick: () => router.push(`/server-games/${currentServer?._id}`) },
+                                ]} />
+                                <button onClick={() => { setShowInputEmojiPicker(!showInputEmojiPicker); setShowGifPicker(false); }} className="text-white/30 hover:text-amber-400 transition-colors mr-1 sm:mr-2 cursor-pointer flex-shrink-0" title="Emoji" aria-label="Emoji">
                                     <FiSmile className="w-5 h-5" />
                                 </button>
-                                <button onClick={() => { setShowGifPicker(!showGifPicker); setShowInputEmojiPicker(false); }} className="hidden sm:flex text-white/20 hover:text-emerald-400 transition-colors mr-1 sm:mr-2 cursor-pointer flex-shrink-0" title="GIFs">
-                                    <MdGif className="w-7 h-7" />
-                                </button>
-                                <button onClick={() => router.push(`/server-games/${currentServer?._id}`)} className="hidden sm:flex text-white/20 hover:text-indigo-400 transition-colors mr-1 sm:mr-2 cursor-pointer flex-shrink-0" title="Server Games">
-                                    <IoGameControllerOutline className="w-5 h-5" />
-                                </button>
                                 <button onClick={() => fileInputRef.current?.click()} title="Attach files (or drag & drop / paste)" aria-label="Attach files"
-                                    className="text-white/20 hover:text-white transition-colors flex-shrink-0 mr-1 sm:mr-2"><FiPaperclip className="w-5 h-5" /></button>
+                                    className="text-white/30 hover:text-white transition-colors flex-shrink-0 mr-1 sm:mr-2"><FiPaperclip className="w-5 h-5" /></button>
                                 <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFileUpload} />
-                                <button onClick={() => setShowPollModal(true)} title="Create a poll" aria-label="Create a poll"
-                                    className="text-white/20 hover:text-indigo-400 transition-colors flex-shrink-0 mr-1 sm:mr-2"><FiBarChart2 className="w-5 h-5" /></button>
-                                <button onClick={() => setShowScheduleModal(true)} title="Schedule a message" aria-label="Schedule a message"
-                                    className="hidden sm:flex text-white/20 hover:text-amber-300 transition-colors flex-shrink-0"><FiClock className="w-5 h-5" /></button>
                                 <input type="text" value={messageInput} onChange={handleTyping} onPaste={handlePaste} maxLength={4000}
                                     aria-label={`Message #${currentChannel.name}`}
                                     onKeyDown={(e) => {
                                         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSendMessage(); setShowMentions(false); setShowInputEmojiPicker(false); setShowGifPicker(false); }
                                         if (e.key === 'Escape') { setShowMentions(false); setShowInputEmojiPicker(false); setShowGifPicker(false); }
                                     }}
-                                    placeholder={currentChannel.slowMode > 0 && !canModerate ? `Message #${currentChannel.name} · slow mode ${currentChannel.slowMode}s` : `Message #${currentChannel.name}`} className="flex-1 bg-transparent py-3 px-3 text-sm outline-none text-white placeholder-white/30" />
-                                <button onClick={handleSendMessage} className="text-white/20 hover:text-indigo-400 transition-colors flex-shrink-0 ml-1"><FiSend className="w-5 h-5" /></button>
+                                    placeholder={currentChannel.slowMode > 0 && !canModerate ? `Message #${currentChannel.name} · slow mode ${currentChannel.slowMode}s` : `Message #${currentChannel.name}`} className="flex-1 min-w-0 bg-transparent py-3 px-2 text-sm outline-none text-white placeholder-white/30 text-ellipsis" />
+                                <button onClick={handleSendMessage} aria-label="Send" className="text-white/30 hover:text-indigo-400 transition-colors flex-shrink-0 ml-1 mr-1"><FiSend className="w-5 h-5" /></button>
                                 <VoiceRecorder onSend={async (blob) => {
                                     try {
                                         const formData = new FormData();
@@ -1699,7 +1696,7 @@ export default function ChannelsPage() {
                                 {showInputEmojiPicker && (
                                     <>
                                         <div className="fixed inset-0 z-40" onClick={() => setShowInputEmojiPicker(false)} />
-                                        <div className="absolute bottom-16 left-4 z-50 shadow-2xl">
+                                        <div className="absolute bottom-16 left-0 sm:left-4 z-50 shadow-2xl max-w-[calc(100vw-1rem)]">
                                             {serverEmojis.length > 0 && (
                                                 <div className="flex flex-wrap gap-1 p-2 mb-1 bg-dark-800 border border-white/10 rounded-lg max-w-[350px]">
                                                     {serverEmojis.map(e => (
@@ -1709,7 +1706,7 @@ export default function ChannelsPage() {
                                                     ))}
                                                 </div>
                                             )}
-                                            <EmojiPicker onEmojiClick={onEmojiClick} theme="dark" emojiStyle={EmojiStyle.NATIVE} />
+                                            <EmojiPicker onEmojiClick={onEmojiClick} theme="dark" emojiStyle={EmojiStyle.NATIVE} width="min(350px, calc(100vw - 1rem))" height={400} />
                                         </div>
                                     </>
                                 )}
@@ -1717,7 +1714,7 @@ export default function ChannelsPage() {
                                 {showGifPicker && (
                                     <>
                                         <div className="fixed inset-0 z-40" onClick={() => setShowGifPicker(false)} />
-                                        <div className="absolute bottom-16 left-12 z-50">
+                                        <div className="absolute bottom-16 left-0 sm:left-4 z-50">
                                             <GifPicker onSelect={(gifUrl) => {
                                                 sendMessage(currentChannel._id, '', 'file', [{ url: gifUrl, type: 'image/gif', name: 'GIF' }]);
                                                 setShowGifPicker(false);

@@ -13,7 +13,7 @@
 | Scale tested | **1,000 concurrent users**, 38.6K message deliveries/s, **p95 33 ms** on 2 instances ([load test](loadtest/README.md)) |
 | Horizontal scaling | Socket.IO **Redis adapter** + **Nginx** load balancing across API instances |
 | Security | Channel-level authorization on every REST route and socket event, JWT, TOTP 2FA, OAuth, rate limits |
-| Quality | 38 Jest tests (REST + Socket.IO + unit) on in-memory MongoDB, run in **GitHub Actions** |
+| Quality | 40 Jest tests (REST + Socket.IO + unit) on in-memory MongoDB, run in **GitHub Actions** |
 | Codebase | 122 REST endpoints · 58 Socket.IO events · 14 MongoDB collections |
 
 ---
@@ -186,7 +186,7 @@ Socket.IO server on a random port. The suite covers:
   non-readers), cursor paging, edit history, polls, the scheduler (each item sent exactly once),
   link-preview SSRF guards, custom emoji, invites, push
 
-38 tests in 4 suites. A browser test (Puppeteer, two users) was also run against a local
+40 tests in 4 suites. A browser test (Puppeteer, two users) was also run against a local
 build: unread and mention badges, seen receipts, live polls, link previews, custom emoji,
 edit history, jump to message, scheduled messages, reminders, announcement lock, timeout,
 admin tabs, and offline catch-up all passed (18/18).
@@ -229,6 +229,7 @@ curl localhost:5000/api/health   # {"status":"ok","checks":{"db":"up","redis":"u
 | `JWT_SECRET`, `JWT_REFRESH_SECRET`, `SESSION_SECRET` | Token and session signing (required in production) |
 | `SOCKET_ADAPTER=redis` | Share Socket.IO rooms across instances |
 | `CLIENT_URL` | Allowed CORS origin |
+| `GIPHY_API_KEY` | GIF search (free key from developers.giphy.com; Tenor's API was shut down) |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browser push (generate with `npx web-push generate-vapid-keys`; push is off without them) |
 | Cloudinary, Razorpay, OAuth, Gemini keys | Optional integrations |
 

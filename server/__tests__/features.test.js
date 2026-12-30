@@ -413,3 +413,32 @@ describe('DMs', () => {
         expect(await reacted).toMatchObject({ messageId: message._id });
     });
 });
+
+describe('GIF search (GIPHY)', () => {
+    const axios = require('axios');
+    afterEach(() => { delete process.env.GIPHY_API_KEY; jest.restoreAllMocks(); });
+
+    test('without a key the API says it is not configured (no crash, no Tenor call)', async () => {
+        const a = await makeUser();
+        const spy = jest.spyOn(axios, 'get');
+        const res = await request(app).get('/api/gifs/trending').set(bearer(a.token));
+        expect(res.status).toBe(503);
+        expect(res.body.code).toBe('NOT_CONFIGURED');
+        expect(spy).not.toHaveBeenCalled();
+    });
+
+    test('results are normalised to { id, title, preview, url } and the key is sent to GIPHY', async () => {
+        process.env.GIPHY_API_KEY = 'test-key';
+        const a = await makeUser();
+        const spy = jest.spyOn(axios, 'get').mockResolvedValue({ data: { data: [
+            { id: 'g1', title: 'Cat', images: { fixed_width: { url: 'https://media.giphy.com/g1/200w.gif', width: '200', height: '150' }, fixed_width_small: { url: 'https://media.giphy.com/g1/100w.gif' } } },
+            { id: 'broken', title: 'No images', images: {} },
+        ] } });
+        const res = await request(app).get('/api/gifs/search?q=cat%20unique&limit=500').set(bearer(a.token));
+        expect(res.status).toBe(200);
+        expect(res.body.results).toEqual([{ id: 'g1', title: 'Cat', preview: 'https://media.giphy.com/g1/100w.gif', url: 'https://media.giphy.com/g1/200w.gif', width: 200, height: 150 }]);
+        const [url, opts] = spy.mock.calls[0];
+        expect(url).toBe('https://api.giphy.com/v1/gifs/search');
+        expect(opts.params).toMatchObject({ api_key: 'test-key', q: 'cat unique', limit: 50 });
+    });
+});

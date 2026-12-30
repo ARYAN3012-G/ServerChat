@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useContext, useState, useRef, useEffect, useCallback } from 'react';
+import toast from 'react-hot-toast';
 
 const MusicPlayerContext = createContext(null);
 
@@ -20,7 +21,18 @@ export default function MusicPlayerProvider({ children }) {
     const [queue, setQueue] = useState([]);
     const [repeatMode, setRepeatMode] = useState('off'); // 'off' | 'one' | 'all'
     const [activeSessionId, setActiveSessionId] = useState(null);
+    // The browser refused to start audio without a click (autoplay policy): show a "tap to play" button
+    const [blocked, setBlocked] = useState(false);
     const audioRef = useRef(null);
+
+    // Start playback and report why it failed instead of failing silently
+    const tryPlay = useCallback((audio) => {
+        if (!audio) return;
+        audio.play().then(() => setBlocked(false)).catch((e) => {
+            if (e?.name === 'NotAllowedError') { setBlocked(true); setIsPlaying(false); }
+            else if (e?.name !== 'AbortError') { setIsPlaying(false); toast.error('Could not play this song'); }
+        });
+    }, []);
     const repeatRef = useRef(repeatMode);
 
     // Keep ref synced so the event listener always sees current value
@@ -39,26 +51,33 @@ export default function MusicPlayerProvider({ children }) {
             if (repeatRef.current === 'one') {
                 // Replay same song
                 audio.currentTime = 0;
-                audio.play().catch(() => {});
+                tryPlay(audio);
             } else {
                 setIsPlaying(false);
                 // playNext handles 'all' wrap-around
                 playNextRef.current();
             }
         };
-        const onPlay = () => setIsPlaying(true);
+        const onPlay = () => { setIsPlaying(true); setBlocked(false); };
         const onPause = () => setIsPlaying(false);
+        const onError = () => {
+            if (!audio.getAttribute('src')) return; // cleared on stop
+            setIsPlaying(false);
+            toast.error('This song could not be loaded');
+        };
 
         audio.addEventListener('timeupdate', onTime);
         audio.addEventListener('ended', onEnd);
         audio.addEventListener('play', onPlay);
         audio.addEventListener('pause', onPause);
+        audio.addEventListener('error', onError);
 
         return () => {
             audio.removeEventListener('timeupdate', onTime);
             audio.removeEventListener('ended', onEnd);
             audio.removeEventListener('play', onPlay);
             audio.removeEventListener('pause', onPause);
+            audio.removeEventListener('error', onError);
         };
     }, []);
 
@@ -75,16 +94,16 @@ export default function MusicPlayerProvider({ children }) {
         if (songList.length > 0) setQueue(songList);
 
         audio.src = song.url;
-        audio.play().catch(() => {});
         setIsPlaying(true);
-    }, []);
+        tryPlay(audio);
+    }, [tryPlay]);
 
     const togglePlay = useCallback(() => {
         const audio = audioRef.current;
         if (!audio || !currentTrack) return;
         if (isPlaying) audio.pause();
-        else audio.play().catch(() => {});
-    }, [isPlaying, currentTrack]);
+        else tryPlay(audio);
+    }, [isPlaying, currentTrack, tryPlay]);
 
     const playNext = useCallback(() => {
         if (!currentTrack || queue.length === 0) return;
@@ -118,7 +137,8 @@ export default function MusicPlayerProvider({ children }) {
 
     const stopMusic = useCallback(() => {
         const audio = audioRef.current;
-        if (audio) { audio.pause(); audio.src = ''; }
+        if (audio) { audio.pause(); audio.removeAttribute('src'); audio.load(); }
+        setBlocked(false);
         setCurrentTrack(null);
         setIsPlaying(false);
         setProgress(0);
@@ -139,6 +159,14 @@ export default function MusicPlayerProvider({ children }) {
     return (
         <MusicPlayerContext.Provider value={value}>
             {children}
+            {blocked && currentTrack && (
+                <button type="button"
+                    onClick={() => { const a = audioRef.current; if (a) { setIsPlaying(true); tryPlay(a); } }}
+                    className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[100] flex items-center gap-2 px-5 py-3 rounded-full bg-pink-500 hover:bg-pink-600 text-white text-sm font-semibold shadow-2xl animate-pulse">
+                    ▶ Tap to start the music
+                    <span className="font-normal opacity-80 max-w-[40vw] truncate">· {currentTrack.title}</span>
+                </button>
+            )}
         </MusicPlayerContext.Provider>
     );
 }

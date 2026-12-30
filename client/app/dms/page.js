@@ -8,6 +8,7 @@ import { FiArrowLeft, FiSend, FiSearch, FiMessageSquare, FiPlus, FiX, FiPapercli
 import { useSelector, useDispatch } from 'react-redux';
 import { setMessages, addMessage, setViewingChannel } from '../../redux/chatSlice';
 import DeliveryStatus from '../../components/chat/DeliveryStatus';
+import MessageContent from '../../components/chat/MessageContent';
 import { useAuth } from '../../hooks/useAuth';
 import { useSocket } from '../../hooks/useSocket';
 import { useCall } from '../../components/CallProvider';
@@ -524,11 +525,7 @@ export default function DMsPage() {
                                             <div className={`flex flex-col gap-1 mt-1 ${isMine ? 'items-end' : 'items-start'}`}>
                                                 {msg.content && (
                                                     <div className={`inline-block px-3 py-2 rounded-2xl text-sm ${isMine ? 'bg-indigo-500/20 text-white rounded-tr-md' : 'bg-white/5 text-white/80 rounded-tl-md'}`}>
-                                                        {msg.content.split(/(@\w+)/g).map((part, pi) =>
-                                                            part.startsWith('@') ? (
-                                                                <span key={pi} className="bg-indigo-500/30 text-indigo-300 px-1 rounded font-medium">{part}</span>
-                                                            ) : part
-                                                        )}
+                                                        <MessageContent content={msg.content} me={user?.username} className="!mt-0 !text-current" />
                                                     </div>
                                                 )}
                                                 {msg.attachments?.length > 0 && (
@@ -599,20 +596,22 @@ export default function DMsPage() {
 
                         {/* Input - sticky at bottom */}
                         <div className="px-2 sm:px-4 pb-4 pt-2 relative shrink-0 bg-dark-900">
-                            <div className="bg-white/5 border border-white/10 rounded-xl flex items-center px-4">
-                                <button onClick={() => { setShowInputEmojiPicker(!showInputEmojiPicker); setShowGifPicker(false); }} className="text-white/20 hover:text-amber-400 transition-colors mr-1 sm:mr-2 cursor-pointer flex-shrink-0" title="Emoji">
+                            <div className="bg-white/5 border border-white/10 rounded-xl flex items-center pl-2 pr-2 sm:pl-3 sm:pr-3 relative min-w-0">
+                                <button onClick={() => { setShowInputEmojiPicker(!showInputEmojiPicker); setShowGifPicker(false); }} className="text-white/30 hover:text-amber-400 transition-colors mr-1 sm:mr-2 cursor-pointer flex-shrink-0" title="Emoji" aria-label="Emoji">
                                     <FiSmile className="w-5 h-5" />
                                 </button>
-                                <button onClick={() => { setShowGifPicker(!showGifPicker); setShowInputEmojiPicker(false); }} className="hidden sm:flex text-white/20 hover:text-emerald-400 transition-colors mr-1 sm:mr-2 cursor-pointer flex-shrink-0" title="GIFs">
+                                <button onClick={() => { setShowGifPicker(!showGifPicker); setShowInputEmojiPicker(false); }} className="flex text-white/30 hover:text-emerald-400 transition-colors mr-1 sm:mr-2 cursor-pointer flex-shrink-0" title="GIF" aria-label="GIF">
                                     <MdGif className="w-7 h-7" />
                                 </button>
-                                <FiPaperclip className="hidden sm:block w-5 h-5 text-white/20 cursor-pointer hover:text-white transition-colors flex-shrink-0" onClick={() => fileInputRef.current?.click()} title="Attach file" />
+                                <button onClick={() => fileInputRef.current?.click()} title="Attach file" aria-label="Attach file" className="text-white/30 hover:text-white transition-colors flex-shrink-0 mr-1">
+                                    <FiPaperclip className="w-5 h-5" />
+                                </button>
                                 <input ref={fileInputRef} type="file" className="hidden" onChange={handleFileUpload} />
                                 <input type="text" value={messageInput} onChange={e => setMessageInput(e.target.value)}
                                     onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSendMessage(); setShowInputEmojiPicker(false); setShowGifPicker(false); } if (e.key === 'Escape') { setShowInputEmojiPicker(false); setShowGifPicker(false); } }}
                                     placeholder={`Message @${(() => { const o = getOtherUser(selectedConvo); return getDisplayName(o._id || o, o.username); })()}`}
-                                    className="flex-1 bg-transparent py-3 px-3 text-sm outline-none text-white placeholder-white/30" />
-                                <button onClick={handleSendMessage} className="text-white/20 hover:text-indigo-400 transition-colors flex-shrink-0 ml-1"><FiSend className="w-5 h-5" /></button>
+                                    className="flex-1 min-w-0 bg-transparent py-3 px-2 text-sm outline-none text-white placeholder-white/30 text-ellipsis" />
+                                <button onClick={handleSendMessage} aria-label="Send" className="text-white/30 hover:text-indigo-400 transition-colors flex-shrink-0 ml-1 mr-1"><FiSend className="w-5 h-5" /></button>
                                 <VoiceRecorder onSend={async (blob) => {
                                     try {
                                         const formData = new FormData();
@@ -628,8 +627,8 @@ export default function DMsPage() {
                                 {showInputEmojiPicker && (
                                     <>
                                         <div className="fixed inset-0 z-40" onClick={() => setShowInputEmojiPicker(false)} />
-                                        <div className="absolute bottom-16 left-4 z-50 shadow-2xl">
-                                            <EmojiPicker onEmojiClick={onEmojiClick} theme="dark" emojiStyle={EmojiStyle.NATIVE} />
+                                        <div className="absolute bottom-16 left-0 sm:left-4 z-50 shadow-2xl">
+                                            <EmojiPicker onEmojiClick={onEmojiClick} theme="dark" emojiStyle={EmojiStyle.NATIVE} width="min(350px, calc(100vw - 1rem))" height={400} />
                                         </div>
                                     </>
                                 )}
@@ -637,7 +636,7 @@ export default function DMsPage() {
                                 {showGifPicker && (
                                     <>
                                         <div className="fixed inset-0 z-40" onClick={() => setShowGifPicker(false)} />
-                                        <div className="absolute bottom-16 left-12 z-50">
+                                        <div className="absolute bottom-16 left-0 sm:left-4 z-50">
                                             <GifPicker onSelect={(gifUrl) => {
                                                 sendMessage(selectedConvo._id, '', 'file', [{ url: gifUrl, type: 'image/gif', name: 'GIF' }]);
                                                 setShowGifPicker(false);
