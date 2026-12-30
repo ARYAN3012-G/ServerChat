@@ -2,6 +2,7 @@
 
 import { useEffect, useCallback, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
+import toast from 'react-hot-toast';
 import { connectSocket, disconnectSocket, getSocket } from '../services/socket';
 import { addMessage, updateMessage, removeMessage, setTypingUser, addOnlineUser, removeOnlineUser, updateReactions } from '../redux/chatSlice';
 import { setGameSession, updateServerSession } from '../redux/gameSlice';
@@ -50,6 +51,10 @@ export function useSocket() {
             // Update the message in redux to show pin indicator
             dispatch(updateMessage({ _id: messageId, isPinned: true }));
         };
+        // Server refused an action (no channel access, or sending too fast); one toast per reason
+        const handleChatError = ({ message }) => {
+            if (message) toast.error(message, { id: `chat-error:${message}` });
+        };
 
         // Attach listeners
         socket.on('message:new', handleNewMessage);
@@ -71,6 +76,7 @@ export function useSocket() {
         socket.on('music:host-changed', handleHostChanged);
         socket.on('presence:status-changed', handleStatusChanged);
         socket.on('message:pinned', handleMessagePinned);
+        socket.on('chat:error', handleChatError);
 
         return () => {
             if (socket) {
@@ -93,6 +99,7 @@ export function useSocket() {
                 socket.off('music:host-changed', handleHostChanged);
                 socket.off('presence:status-changed', handleStatusChanged);
                 socket.off('message:pinned', handleMessagePinned);
+                socket.off('chat:error', handleChatError);
             }
         };
     }, [token, dispatch]);

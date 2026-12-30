@@ -9,6 +9,7 @@ const logger = winston.createLogger({
         winston.format.json()
     ),
     defaultMeta: { service: 'serverchat' },
+    silent: process.env.NODE_ENV === 'test',
     transports: [
         new winston.transports.Console({
             format: winston.format.combine(

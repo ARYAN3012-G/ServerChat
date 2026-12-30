@@ -7,8 +7,27 @@ const presenceSocket = require('./presenceSocket');
 const gameSocket = require('./gameSocket');
 const callSocket = require('./callSocket');
 const streamSocket = require('./streamSocket');
+const { tokenBucket, MESSAGE_LIMIT } = require('../utils/socketRateLimit');
 
 let io;
+
+/**
+ * Horizontal scaling: with SOCKET_ADAPTER=redis, every instance publishes room broadcasts
+ * through Redis pub/sub, so a message sent on instance A reaches sockets on instance B.
+ * Off by default: a single instance needs no Redis round-trip per broadcast.
+ */
+const attachRedisAdapter = async (ioServer) => {
+    if (process.env.SOCKET_ADAPTER !== 'redis') return false;
+    const Redis = require('ioredis');
+    const { createAdapter } = require('@socket.io/redis-adapter');
+    const url = process.env.REDIS_URL || 'redis://localhost:6379';
+    const pub = new Redis(url, { maxRetriesPerRequest: 3 });
+    const sub = pub.duplicate();
+    await Promise.all([pub.ping(), sub.ping()]);
+    ioServer.adapter(createAdapter(pub, sub));
+    logger.info('Socket.IO Redis adapter enabled (multi-instance mode)');
+    return true;
+};
 
 const initializeSocket = (server) => {
     io = new Server(server, {
@@ -30,6 +49,8 @@ const initializeSocket = (server) => {
             const decoded = jwt.verify(token, process.env.JWT_SECRET);
             socket.userId = decoded.id;
             socket.username = decoded.username;
+            socket.role = decoded.role;
+            socket.allowMessage = tokenBucket(MESSAGE_LIMIT);
             next();
         } catch (error) {
             next(new Error('Invalid token'));
@@ -84,4 +105,4 @@ const initializeSocket = (server) => {
 
 const getIO = () => io;
 
-module.exports = { initializeSocket, getIO };
+module.exports = { initializeSocket, getIO, attachRedisAdapter };

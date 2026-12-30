@@ -1,7 +1,26 @@
-version: '3.8'
+# Full stack: MongoDB, Redis, two API instances, the Next.js client and an Nginx entry point.
+# The two API instances share Socket.IO rooms through the Redis adapter (SOCKET_ADAPTER=redis),
+# so a message sent to one instance reaches users connected to the other.
+x-server: &server
+  build:
+    context: ./server
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  depends_on:
+    - mongo
+    - redis
+  env_file:
+    - .env
+  volumes:
+    - ./server:/app
+    - /app/node_modules
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://localhost:5000/api/health"]
+    interval: 15s
+    timeout: 5s
+    retries: 3
 
 services:
-  # MongoDB
   mongo:
     image: mongo:7
     container_name: serverchat-mongo
@@ -13,7 +32,6 @@ services:
     environment:
       MONGO_INITDB_DATABASE: serverchat
 
-  # Redis
   redis:
     image: redis:7-alpine
     container_name: serverchat-redis
@@ -23,28 +41,28 @@ services:
     volumes:
       - redis_data:/data
 
-  # Server
   server:
-    build:
-      context: ./server
-      dockerfile: Dockerfile
+    <<: *server
     container_name: serverchat-server
-    restart: unless-stopped
     ports:
       - "5000:5000"
-    depends_on:
-      - mongo
-      - redis
-    env_file:
-      - .env
     environment:
       MONGODB_URI: mongodb://mongo:27017/serverchat
       REDIS_URL: redis://redis:6379
-    volumes:
-      - ./server:/app
-      - /app/node_modules
+      SOCKET_ADAPTER: redis
+      INSTANCE_ID: server-1
 
-  # Client
+  server-2:
+    <<: *server
+    container_name: serverchat-server-2
+    ports:
+      - "5001:5000"
+    environment:
+      MONGODB_URI: mongodb://mongo:27017/serverchat
+      REDIS_URL: redis://redis:6379
+      SOCKET_ADAPTER: redis
+      INSTANCE_ID: server-2
+
   client:
     build:
       context: ./client
@@ -56,25 +74,25 @@ services:
     depends_on:
       - server
     environment:
-      NEXT_PUBLIC_API_URL: http://server:5000
+      NEXT_PUBLIC_API_URL: http://localhost
+      NEXT_PUBLIC_SOCKET_URL: http://localhost
     volumes:
       - ./client:/app
       - /app/node_modules
       - /app/.next
 
-  # Nginx
   nginx:
     image: nginx:alpine
     container_name: serverchat-nginx
     restart: unless-stopped
     ports:
       - "80:80"
-      - "443:443"
     depends_on:
       - server
+      - server-2
       - client
     volumes:
-      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
 
 volumes:
   mongo_data:

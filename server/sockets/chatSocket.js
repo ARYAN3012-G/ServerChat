@@ -1,12 +1,30 @@
 const Message = require('../models/Message');
 const Channel = require('../models/Channel');
 const { logger } = require('../config/logger');
+const { channelAccess } = require('../utils/channelAccess');
 
 module.exports = (io, socket) => {
-    // Join a channel room
+    // Authorization: may this socket read / write in the channel? (cached, see utils/channelAccess)
+    const can = async (channelId, need) =>
+        (await channelAccess(socket.userId, channelId, { role: socket.role }))[need];
+    const deny = (event, channelId) =>
+        socket.emit('chat:error', { event, channelId, message: 'You do not have access to this channel.' });
+    // Per-socket token bucket for message writes (see utils/socketRateLimit)
+    const throttled = (event) => {
+        if (!socket.allowMessage || socket.allowMessage()) return false;
+        socket.emit('chat:error', { event, message: 'You are sending messages too fast. Please slow down.' });
+        return true;
+    };
+
+    // Join a channel room (only channels the user may read)
     socket.on('channel:join', async (channelId) => {
-        socket.join(`channel:${channelId}`);
-        logger.debug(`${socket.username} joined channel ${channelId}`);
+        try {
+            if (!(await can(channelId, 'read'))) return deny('channel:join', channelId);
+            socket.join(`channel:${channelId}`);
+            logger.debug(`${socket.username} joined channel ${channelId}`);
+        } catch (error) {
+            logger.error(`Channel join error: ${error.message}`);
+        }
     });
 
     // Leave a channel room
@@ -16,6 +34,7 @@ module.exports = (io, socket) => {
 
     // Voice channel join (enforces single channel at a time)
     socket.on('voice:join', async ({ channelId }) => {
+        if (!(await can(channelId, 'read').catch(() => false))) return deny('voice:join', channelId);
         // Auto-leave previous voice channel
         if (socket.currentVoiceChannel && socket.currentVoiceChannel !== channelId) {
             socket.leave(`voice:${socket.currentVoiceChannel}`);
@@ -189,7 +208,9 @@ module.exports = (io, socket) => {
     // Send a message
     socket.on('message:send', async (data) => {
         try {
-            const { channelId, content, type = 'text', attachments = [], replyTo, threadId } = data;
+            const { channelId, content, type = 'text', attachments = [], replyTo, threadId } = data || {};
+            if (throttled('message:send')) return;
+            if (!(await can(channelId, 'write'))) return deny('message:send', channelId);
 
             const message = await Message.create({
                 content,
@@ -218,12 +239,10 @@ module.exports = (io, socket) => {
 
             if (channel && (channel.type === 'dm' || channel.type === 'group_dm')) {
                 channel.members.forEach(member => {
-                    console.log(`[Socket] Emitting DM message to user:${member.user.toString()}`);
                     io.to(`user:${member.user.toString()}`).emit('message:new', populated);
                 });
             } else if (!threadId) {
                 // Only broadcast to main channel if NOT a thread reply
-                console.log(`[Socket] Emitting Channel message to channel:${channelId}`);
                 io.to(`channel:${channelId}`).emit('message:new', populated);
             }
             // Thread replies: don't emit message:new — client refreshes thread panel via openThread()
@@ -317,7 +336,8 @@ module.exports = (io, socket) => {
     // Edit a message
     socket.on('message:edit', async (data) => {
         try {
-            const { messageId, content } = data;
+            const { messageId, content } = data || {};
+            if (throttled('message:edit')) return;
             const message = await Message.findOneAndUpdate(
                 { _id: messageId, sender: socket.userId },
                 { content, isEdited: true, editedAt: new Date() },
@@ -366,8 +386,9 @@ module.exports = (io, socket) => {
         }
     });
 
-    // Typing indicator
-    socket.on('typing:start', (channelId) => {
+    // Typing indicator (only members who can post may announce typing)
+    socket.on('typing:start', async (channelId) => {
+        if (!(await can(channelId, 'write').catch(() => false))) return;
         socket.to(`channel:${channelId}`).emit('typing:start', {
             userId: socket.userId,
             username: socket.username,
@@ -375,7 +396,8 @@ module.exports = (io, socket) => {
         });
     });
 
-    socket.on('typing:stop', (channelId) => {
+    socket.on('typing:stop', async (channelId) => {
+        if (!(await can(channelId, 'write').catch(() => false))) return;
         socket.to(`channel:${channelId}`).emit('typing:stop', {
             userId: socket.userId,
             channelId,
@@ -385,8 +407,9 @@ module.exports = (io, socket) => {
     // Read receipts
     socket.on('message:read', async (data) => {
         try {
-            const { channelId, messageId } = data;
-            await Message.findByIdAndUpdate(messageId, {
+            const { channelId, messageId } = data || {};
+            if (!(await can(channelId, 'read'))) return;
+            await Message.findOneAndUpdate({ _id: messageId, channel: channelId }, {
                 $addToSet: { readBy: { user: socket.userId, readAt: new Date() } }
             });
 
@@ -403,10 +426,12 @@ module.exports = (io, socket) => {
     // Reaction
     socket.on('message:react', async (data) => {
         try {
-            const { messageId, emoji } = data;
+            const { messageId, emoji } = data || {};
+            if (throttled('message:react')) return;
             const message = await Message.findById(messageId);
 
             if (!message) return;
+            if (!(await can(message.channel, 'write'))) return deny('message:react', message.channel);
 
             const existingReaction = message.reactions.find(r => r.emoji === emoji);
             if (existingReaction) {
@@ -437,8 +462,11 @@ module.exports = (io, socket) => {
     // Pin message
     socket.on('message:pin', async (data) => {
         try {
-            const { messageId, channelId } = data;
-            await Message.findByIdAndUpdate(messageId, { isPinned: true }, { new: true });
+            const { messageId, channelId } = data || {};
+            if (throttled('message:pin')) return;
+            if (!(await can(channelId, 'write'))) return deny('message:pin', channelId);
+            const pinned = await Message.findOneAndUpdate({ _id: messageId, channel: channelId }, { isPinned: true }, { new: true });
+            if (!pinned) return;
 
             await Channel.findByIdAndUpdate(channelId, {
                 $addToSet: { pinnedMessages: messageId }
@@ -453,8 +481,11 @@ module.exports = (io, socket) => {
     // Unpin message
     socket.on('message:unpin', async (data) => {
         try {
-            const { messageId, channelId } = data;
-            await Message.findByIdAndUpdate(messageId, { isPinned: false }, { new: true });
+            const { messageId, channelId } = data || {};
+            if (throttled('message:unpin')) return;
+            if (!(await can(channelId, 'write'))) return deny('message:unpin', channelId);
+            const unpinned = await Message.findOneAndUpdate({ _id: messageId, channel: channelId }, { isPinned: false }, { new: true });
+            if (!unpinned) return;
 
             await Channel.findByIdAndUpdate(channelId, {
                 $pull: { pinnedMessages: messageId }
@@ -469,8 +500,9 @@ module.exports = (io, socket) => {
     // DM Chat Background sync
     socket.on('dm:background', async (data) => {
         try {
-            const { channelId, background } = data;
+            const { channelId, background } = data || {};
             if (!channelId) return;
+            if (!(await can(channelId, 'write'))) return deny('dm:background', channelId);
 
             // Save background to channel
             await Channel.findByIdAndUpdate(channelId, {

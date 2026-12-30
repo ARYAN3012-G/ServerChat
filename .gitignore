@@ -55,3 +55,7 @@ data/
 
 # Test files
 test_*
+
+# Load test fixtures (contain signed test tokens)
+loadtest/seed.json
+loadtest/node_modules/

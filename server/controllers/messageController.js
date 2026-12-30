@@ -1,5 +1,6 @@
 const Message = require('../models/Message');
 const Channel = require('../models/Channel');
+const { canAccess, memberChannelIds } = require('../middleware/channelAccess');
 
 // Get messages for a channel
 exports.getMessages = async (req, res, next) => {
@@ -36,6 +37,10 @@ exports.getThread = async (req, res, next) => {
 
         const parent = await Message.findById(messageId)
             .populate('sender', 'username avatar status subscription');
+        if (!parent) return res.status(404).json({ message: 'Message not found' });
+        if (!(await canAccess(req.user, parent.channel, 'read'))) {
+            return res.status(403).json({ message: 'You do not have access to this channel.' });
+        }
 
         const replies = await Message.find({ threadId: messageId, isDeleted: false })
             .populate('sender', 'username avatar status subscription')
@@ -72,7 +77,15 @@ exports.searchMessages = async (req, res, next) => {
 
         const query = { isDeleted: false };
         if (q) query.$text = { $search: q };
-        if (channelId) query.channel = channelId;
+        // Search only where the user may read: one channel they can access, or all channels they belong to
+        if (channelId) {
+            if (!(await canAccess(req.user, channelId, 'read'))) {
+                return res.status(403).json({ message: 'You do not have access to this channel.' });
+            }
+            query.channel = channelId;
+        } else if (req.user.role !== 'admin') {
+            query.channel = { $in: await memberChannelIds(req.user._id) };
+        }
 
         const messages = await Message.find(query)
             .populate('sender', 'username avatar status subscription')
@@ -165,6 +178,9 @@ exports.toggleReaction = async (req, res, next) => {
 
         const message = await Message.findById(messageId);
         if (!message) return res.status(404).json({ message: 'Message not found' });
+        if (!(await canAccess(req.user, message.channel, 'write'))) {
+            return res.status(403).json({ message: 'You do not have access to this channel.' });
+        }
 
         const existingReaction = message.reactions.find(r => r.emoji === emoji);
         if (existingReaction) {
@@ -196,6 +212,9 @@ exports.markAsRead = async (req, res, next) => {
 
         const message = await Message.findById(messageId);
         if (!message) return res.status(404).json({ message: 'Message not found' });
+        if (!(await canAccess(req.user, message.channel, 'read'))) {
+            return res.status(403).json({ message: 'You do not have access to this channel.' });
+        }
 
         const alreadyRead = message.readBy.find(r => r.user.toString() === req.user._id.toString());
         if (!alreadyRead) {
