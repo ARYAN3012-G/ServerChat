@@ -157,8 +157,9 @@ export default function FriendsPage() {
     };
     const handleMessageFriend = async (friendId) => {
         try {
-            await api.post('/channels/dm', { targetUserId: friendId });
-            router.push('/dms');
+            const { data } = await api.post('/channels/dm', { targetUserId: friendId });
+            const id = data?.channel?._id;
+            router.push(id ? `/dms?open=${id}` : '/dms');   // open that conversation, not just the DM list
         } catch (e) { console.error(e); }
     };
 

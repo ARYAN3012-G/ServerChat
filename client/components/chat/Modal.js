@@ -1,10 +1,19 @@
 'use client';
 
+import { useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { FiX } from 'react-icons/fi';
 
 /** Shared dialog shell used by the chat feature modals. */
 export default function Modal({ title, onClose, children, width = 'max-w-[440px]' }) {
+    // Escape closes the dialog (latest onClose, without re-binding on every render)
+    const closeRef = useRef(onClose);
+    closeRef.current = onClose;
+    useEffect(() => {
+        const onKey = (e) => { if (e.key === 'Escape') closeRef.current?.(); };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
+    }, []);
     return (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[90] p-3" onClick={onClose}>

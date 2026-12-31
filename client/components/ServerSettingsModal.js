@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FiSettings, FiUsers, FiEdit2, FiLink, FiAlertTriangle, FiX, FiCopy, FiCheck, FiChevronDown, FiTrash2, FiShield, FiStar, FiLogOut, FiArrowRight, FiInbox, FiCheckCircle, FiXCircle, FiMusic, FiGlobe, FiLock, FiHash, FiSmile, FiSlash, FiList } from 'react-icons/fi';
+import { FiSettings, FiUsers, FiEdit2, FiLink, FiAlertTriangle, FiX, FiCopy, FiCheck, FiChevronDown, FiTrash2, FiShield, FiStar, FiLogOut, FiArrowRight, FiInbox, FiCheckCircle, FiXCircle, FiMusic, FiGlobe, FiLock, FiHash, FiSmile, FiSlash, FiList, FiMenu } from 'react-icons/fi';
 import api from '../services/api';
 import toast from 'react-hot-toast';
 import { ChannelsTab, EmojiTab, BansTab, AuditTab, InviteManager, MemberModActions } from './ServerAdminTabs';
@@ -574,10 +574,16 @@ export default function ServerSettingsModal({ server, user, onClose, onServerUpd
                     {/* Header */}
                     <div className="px-4 sm:px-6 py-3 flex items-center justify-between border-b border-white/5 shrink-0">
                         {/* Mobile tab toggle */}
-                        <button onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)} className="sm:hidden p-1.5 rounded-lg hover:bg-white/10 text-white/40 mr-2">
-                            <FiSettings className="w-4 h-4" />
+                        <button onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)} aria-label="Settings sections" aria-expanded={mobileSidebarOpen}
+                            className="sm:hidden p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-white/70 mr-2">
+                            <FiMenu className="w-4 h-4" />
                         </button>
-                        <h3 className="text-sm font-semibold text-white capitalize flex-1">{TABS.find(t => t.id === activeTab)?.label || activeTab}</h3>
+                        <h3 className="text-sm font-semibold text-white capitalize flex-1">
+                            <button type="button" onClick={() => setMobileSidebarOpen(o => !o)} className="sm:pointer-events-none flex items-center gap-1 text-left">
+                                {TABS.find(t => t.id === activeTab)?.label || activeTab}
+                                <FiChevronDown className={`sm:hidden w-4 h-4 text-white/40 transition-transform ${mobileSidebarOpen ? 'rotate-180' : ''}`} />
+                            </button>
+                        </h3>
                         <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10 text-white/30 hover:text-white transition-colors">
                             <FiX className="w-4 h-4" />
                         </button>

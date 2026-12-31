@@ -47,6 +47,15 @@ describe('who has Pro', () => {
 describe('profile options are enforced by the server', () => {
     const put = (token, body) => request(app).put('/api/users/profile').set(bearer(token)).send(body);
 
+    test('saving the profile keeps hasPassword (the settings page uses it to show Change vs Set password)', async () => {
+        const { token } = await makeUser();
+        const res = await put(token, { bio: 'hello' });
+        expect(res.status).toBe(200);
+        expect(res.body.user.hasPassword).toBe(true);
+        expect(res.body.user.password).toBeUndefined();
+        expect(res.body.user.faceImageUrl).toBeUndefined();
+    });
+
     test('bio: 200 characters on Free, 500 on Pro', async () => {
         const free = await makeUser(), pro = await makePro();
         expect((await put(free.token, { bio: 'x'.repeat(201) })).status).toBe(400);

@@ -141,6 +141,7 @@ export default function IncomingCallOverlay({ callData, onAnswer, onDecline }) {
                                 whileHover={{ scale: 1.1 }}
                                 whileTap={{ scale: 0.95 }}
                                 onClick={onDecline}
+                                aria-label="Decline call"
                                 className="w-16 h-16 rounded-full bg-red-500 flex items-center justify-center shadow-xl shadow-red-500/30 hover:bg-red-600 transition-colors"
                             >
                                 <FiPhoneOff className="w-7 h-7 text-white" />
@@ -156,6 +157,7 @@ export default function IncomingCallOverlay({ callData, onAnswer, onDecline }) {
                                 animate={{ boxShadow: ['0 0 0 0 rgba(52,211,153,0.4)', '0 0 0 20px rgba(52,211,153,0)', '0 0 0 0 rgba(52,211,153,0.4)'] }}
                                 transition={{ duration: 2, repeat: Infinity }}
                                 onClick={onAnswer}
+                                aria-label="Answer call"
                                 className="w-16 h-16 rounded-full bg-emerald-500 flex items-center justify-center shadow-xl shadow-emerald-500/30 hover:bg-emerald-600 transition-colors"
                             >
                                 <FiPhone className="w-7 h-7 text-white" />

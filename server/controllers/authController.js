@@ -146,7 +146,7 @@ exports.verify2FA = async (req, res, next) => {
             return res.status(400).json({ message: 'Invalid request' });
         }
 
-        const user = await User.findById(decoded.id).select('+twoFactorSecret');
+        const user = await User.findById(decoded.id).select('+twoFactorSecret +password +faceImageUrl');
         const isValid = authenticator.verify({ token: code, secret: user.twoFactorSecret });
 
         if (!isValid) {
@@ -391,7 +391,7 @@ exports.faceLogin = async (req, res, next) => {
         const { image, email } = req.body;
         if (!image || !email) return res.status(400).json({ message: 'Email and face image required' });
 
-        const user = await User.findOne({ email }).select('+faceImageUrl');
+        const user = await User.findOne({ email }).select('+faceImageUrl +password');
         if (!user || !user.faceImageUrl) {
             return res.status(400).json({ message: 'Face login not set up for this account' });
         }

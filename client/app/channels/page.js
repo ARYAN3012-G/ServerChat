@@ -1,5 +1,6 @@
 'use client';
 
+import { createPortal } from 'react-dom';
 import { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { useRouter } from 'next/navigation';
@@ -76,6 +77,7 @@ export default function ChannelsPage() {
     const [editingMsg, setEditingMsg] = useState(null);
     const [editContent, setEditContent] = useState('');
     const [showEmojiPicker, setShowEmojiPicker] = useState(null);
+    const [reactPickerPos, setReactPickerPos] = useState({ top: 80, left: 8, width: 350, height: 450 });
     const messagesEndRef = useRef(null);
     const fileInputRef = useRef(null);
     const typingTimeoutRef = useRef(null);
@@ -130,6 +132,17 @@ export default function ChannelsPage() {
     const [showGameLauncher, setShowGameLauncher] = useState(false);
     const [showMusicRoom, setShowMusicRoom] = useState(false);
     const [showCallPicker, setShowCallPicker] = useState(null); // 'voice' | 'video' | null
+
+    // Escape closes the page's own pop-ups (the shared Modal handles poll / schedule / history itself)
+    useEffect(() => {
+        const onKey = (e) => {
+            if (e.key !== 'Escape') return;
+            setProfileUser(null); setShowCreateServer(false); setShowCreateChannel(false);
+            setShowServerSettings(false); setShowEmojiPicker(null); setShowCallPicker(null);
+        };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
+    }, []);
     const [showVideoPopup, setShowVideoPopup] = useState(false);
     const [selectedCallMembers, setSelectedCallMembers] = useState([]);
     const [serverContextMenu, setServerContextMenu] = useState(null); // { server, x, y }
@@ -1267,9 +1280,9 @@ export default function ChannelsPage() {
                                 {currentChannel.description && <span className="hidden lg:block text-sm text-white/30 ml-2 border-l border-white/10 pl-2 truncate min-w-0" title={currentChannel.description}>{currentChannel.description}</span>}
                             </div>
                             <div className="flex items-center gap-2 sm:gap-3">
-                                <FiPhone className="hidden sm:block w-4 h-4 sm:w-[18px] sm:h-[18px] text-white/20 cursor-pointer hover:text-emerald-400 transition-colors" title="Voice Call"
+                                <FiPhone className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-white/20 cursor-pointer hover:text-emerald-400 transition-colors" title="Voice Call"
                                     onClick={() => setShowCallPicker('voice')} />
-                                <FiVideo className="hidden sm:block w-4 h-4 sm:w-[18px] sm:h-[18px] text-white/20 cursor-pointer hover:text-indigo-400 transition-colors" title="Video Call"
+                                <FiVideo className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-white/20 cursor-pointer hover:text-indigo-400 transition-colors" title="Video Call"
                                     onClick={() => setShowCallPicker('video')} />
                                 <FiBookmark className={`w-4 h-4 sm:w-[18px] sm:h-[18px] cursor-pointer transition-colors ${showPinned ? 'text-amber-400' : 'text-white/20 hover:text-amber-400'}`} title="Pinned Messages"
                                     onClick={() => { setShowPinned(!showPinned); if (!showPinned) fetchPinnedMessages(currentChannel._id); }} />
@@ -1484,7 +1497,21 @@ export default function ChannelsPage() {
                                         <div className="absolute -top-3 right-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                                             <div className="flex items-center bg-dark-800 rounded-lg border border-white/10 shadow-xl">
                                                 {canPost && (
-                                                    <button onClick={() => setShowEmojiPicker(showEmojiPicker === msg._id ? null : msg._id)}
+                                                    <button onClick={(e) => {
+                                                        if (showEmojiPicker === msg._id) { setShowEmojiPicker(null); return; }
+                                                        // Place the picker on screen: below the button if it fits, otherwise above; never past an edge
+                                                        const r = e.currentTarget.getBoundingClientRect();
+                                                        const w = Math.min(350, window.innerWidth - 16);
+                                                        const h = Math.min(450, window.innerHeight - 16) + (serverEmojis.length ? 64 : 0);
+                                                        const below = r.bottom + 6 + h <= window.innerHeight;
+                                                        setReactPickerPos({
+                                                            top: below ? r.bottom + 6 : Math.max(8, r.top - 6 - h),
+                                                            left: Math.min(Math.max(8, r.right - w), window.innerWidth - w - 8),
+                                                            width: w,
+                                                            height: Math.min(450, window.innerHeight - 16),
+                                                        });
+                                                        setShowEmojiPicker(msg._id);
+                                                    }}
                                                         className="p-1.5 hover:bg-white/10 rounded-l-lg text-white/30 hover:text-white transition-colors" title="React" aria-label="React"><FiSmile className="w-4 h-4" /></button>
                                                 )}
                                                 <button onClick={() => openThread(msg)}
@@ -1508,10 +1535,10 @@ export default function ChannelsPage() {
                                             {reminderFor === msg._id && (
                                                 <ReminderMenu message={msg} channelId={currentChannel._id} onClose={() => setReminderFor(null)} />
                                             )}
-                                            {showEmojiPicker === msg._id && (
-                                                <div className="absolute top-8 right-0 sm:right-0 -right-4 z-50">
-                                                    <div className="fixed inset-0" onClick={() => setShowEmojiPicker(null)} />
-                                                    <div className="relative">
+                                            {showEmojiPicker === msg._id && typeof document !== 'undefined' && createPortal(
+                                                <div className="fixed inset-0 z-[60]">
+                                                    <div className="absolute inset-0" onClick={() => setShowEmojiPicker(null)} />
+                                                    <div className="absolute" style={{ top: reactPickerPos.top, left: reactPickerPos.left, width: reactPickerPos.width }}>
                                                         {serverEmojis.length > 0 && (
                                                             <div className="flex flex-wrap gap-1 p-2 mb-1 bg-dark-800 border border-white/10 rounded-lg max-w-[350px]">
                                                                 {serverEmojis.map(e => (
@@ -1521,9 +1548,11 @@ export default function ChannelsPage() {
                                                                 ))}
                                                             </div>
                                                         )}
-                                                        <EmojiPicker onEmojiClick={(emojiObject) => handleReaction(msg._id, emojiObject.emoji)} theme="dark" emojiStyle={EmojiStyle.NATIVE} />
+                                                        <EmojiPicker onEmojiClick={(emojiObject) => handleReaction(msg._id, emojiObject.emoji)} theme="dark" emojiStyle={EmojiStyle.NATIVE}
+                                                            width={reactPickerPos.width} height={reactPickerPos.height} />
                                                     </div>
-                                                </div>
+                                                </div>,
+                                                document.body
                                             )}
                                         </div>
                                         )}
@@ -1535,9 +1564,12 @@ export default function ChannelsPage() {
 
                             <AnimatePresence>
                                 {showMembers && currentServer && (
-                                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed md:relative inset-0 md:inset-auto z-50 md:z-auto md:w-[240px] bg-dark-800 md:border-l border-white/5 overflow-y-auto">
+                                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 md:left-auto md:w-[280px] md:border-l md:shadow-2xl lg:relative lg:inset-auto lg:z-auto lg:w-[240px] lg:shadow-none bg-dark-800 border-white/5 overflow-y-auto">
                                         <div className="p-4">
-                                            <h3 className="text-[11px] font-semibold text-white/30 uppercase tracking-wider mb-3">Members — {currentServer.members?.length || 0}</h3>
+                                            <div className="flex items-center justify-between mb-3">
+                                                <h3 className="text-[11px] font-semibold text-white/30 uppercase tracking-wider">Members — {currentServer.members?.length || 0}</h3>
+                                                <button onClick={() => setShowMembers(false)} aria-label="Close members" className="lg:hidden p-1 rounded hover:bg-white/10 text-white/40 hover:text-white"><FiX className="w-4 h-4" /></button>
+                                            </div>
                                             {(currentServer.members || []).map((m, i) => (
                                                 <div key={i} className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white/5 cursor-pointer transition-colors">
                                                     <div className="relative">
@@ -1570,7 +1602,7 @@ export default function ChannelsPage() {
                             {/* Thread Panel */}
                             <AnimatePresence>
                                 {threadView && (
-                                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed md:relative inset-0 md:inset-auto z-50 md:z-auto md:w-[340px] bg-dark-800 md:border-l border-white/5 flex flex-col overflow-hidden">
+                                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 md:left-auto md:w-[360px] md:border-l md:shadow-2xl lg:relative lg:inset-auto lg:z-auto lg:w-[340px] lg:shadow-none bg-dark-800 border-white/5 flex flex-col overflow-hidden">
                                         <div className="px-4 py-3 border-b border-white/5 flex items-center justify-between">
                                             <h3 className="text-sm font-semibold text-white flex items-center gap-2"><FiMessageCircle className="w-4 h-4 text-indigo-400" /> Thread</h3>
                                             <FiX className="w-4 h-4 text-white/30 cursor-pointer hover:text-white" onClick={() => setThreadView(null)} />
@@ -1871,9 +1903,6 @@ export default function ChannelsPage() {
                     </motion.div>
                 )}
             </AnimatePresence>
-
-            {/* User Profile Modal */}
-            {profileUser && <UserProfileModal userId={profileUser} onClose={() => setProfileUser(null)} />}
 
             {/* Call is now handled globally by CallProvider */}
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { createPortal } from 'react-dom';
 import { useState, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
@@ -44,15 +45,21 @@ export default function DMsPage() {
 
     const [conversations, setConversations] = useState([]);
     const [selectedConvo, setSelectedConvo] = useState(null);
+    const [dmUnread, setDmUnread] = useState({});   // channelId -> unread count
+    const selectedIdRef = useRef(null);
+    selectedIdRef.current = selectedConvo?._id || null;
     const [messageInput, setMessageInput] = useState('');
     const [showInputEmojiPicker, setShowInputEmojiPicker] = useState(false);
     const [showGifPicker, setShowGifPicker] = useState(false);
     const [showEmojiPicker, setShowEmojiPicker] = useState(null);
+    const [reactPickerPos, setReactPickerPos] = useState({ top: 80, left: 8, width: 350, height: 450 });
     const [friends, setFriends] = useState([]);
     const [showNewDM, setShowNewDM] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [showSearch, setShowSearch] = useState(false);
     const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+    // Phones: the conversation list is a drawer that closes once a chat is picked. Wider screens keep it open.
+    const closeSidebarOnMobile = () => { if (typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches) setIsSidebarOpen(false); };
     const [showBgPicker, setShowBgPicker] = useState(false);
     const [chatBg, setChatBg] = useState('');
     const [profilePopupUser, setProfilePopupUser] = useState(null);
@@ -84,7 +91,7 @@ export default function DMsPage() {
             const targetConvo = conversations.find(c => c._id === openId);
             if (targetConvo) {
                 setSelectedConvo(targetConvo);
-                setIsSidebarOpen(false);
+                closeSidebarOnMobile();
             }
         }
     }, [searchParams, conversations]);
@@ -136,6 +143,14 @@ export default function DMsPage() {
             const { data } = await api.get('/channels/me');
             const dms = (data.channels || []).filter(c => c.type === 'dm');
             setConversations(dms);
+            if (dms.length) {
+                api.get('/messages/unread', { params: { channels: dms.slice(0, 200).map(c => c._id).join(',') } })
+                    .then(({ data: u }) => {
+                        const counts = {};
+                        for (const [id, v] of Object.entries(u.unread || {})) { const n = typeof v === 'number' ? v : v?.count; if (n && id !== selectedIdRef.current) counts[id] = n; }
+                        setDmUnread(counts);
+                    }).catch(() => {});
+            }
         } catch (e) { console.error(e); }
     };
 
@@ -199,6 +214,33 @@ export default function DMsPage() {
         };
         socket.on('dm:background:changed', handleBgChange);
         return () => socket.off('dm:background:changed', handleBgChange);
+    }, [selectedConvo?._id]);
+
+    // Keep the conversation list live: newest chat on top with its preview, unread count for chats not on screen
+    useEffect(() => {
+        const socket = getSocket();
+        if (!socket) return;
+        const onNew = (msg) => {
+            if (msg?.threadId) return;
+            const chId = String(msg?.channel?._id || msg?.channel || '');
+            if (!chId) return;
+            let known = true;
+            setConversations(prev => {
+                const i = prev.findIndex(c => c._id === chId);
+                if (i === -1) { known = false; return prev; }
+                const updated = { ...prev[i], lastMessage: msg, lastActivity: msg.createdAt };
+                return [updated, ...prev.filter((_, j) => j !== i)];
+            });
+            if (!known) { fetchConversations(); }
+            const fromMe = String(msg?.sender?._id || msg?.sender) === String(user?._id);
+            if (!fromMe && chId !== selectedIdRef.current) setDmUnread(u => ({ ...u, [chId]: (u[chId] || 0) + 1 }));
+        };
+        socket.on('message:new', onNew);
+        return () => socket.off('message:new', onNew);
+    }, [user?._id]);
+
+    useEffect(() => {
+        if (selectedConvo?._id) setDmUnread(u => { if (!u[selectedConvo._id]) return u; const n = { ...u }; delete n[selectedConvo._id]; return n; });
     }, [selectedConvo?._id]);
 
     const fetchMessages = async (channelId) => {
@@ -295,7 +337,7 @@ export default function DMsPage() {
             {/* Mobile Sidebar Overlay */}
             {isSidebarOpen && (
                 <div
-                    className="fixed inset-0 bg-black/60 z-40"
+                    className="md:hidden fixed inset-0 bg-black/60 z-40"
                     onClick={() => setIsSidebarOpen(false)}
                 />
             )}
@@ -305,7 +347,7 @@ export default function DMsPage() {
                 fixed inset-y-0 left-0 z-50
                 w-72 bg-dark-800 flex flex-col border-r border-white/5
                 transition-all duration-300 ease-in-out md:relative shrink-0
-                ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full md:-ml-72 md:border-none'}
+                ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full md:-ml-72 md:border-none invisible'}
             `}>
                 <div className="h-12 px-4 flex items-center justify-between border-b border-white/5">
                     <button onClick={() => router.push('/channels')} className="flex items-center gap-2 text-white/50 hover:text-white transition-colors">
@@ -355,7 +397,7 @@ export default function DMsPage() {
                             const customAv = getFriendAvatar(otherId);
                             const isActive = selectedConvo?._id === convo._id;
                             return (
-                                <motion.div key={convo._id} onClick={() => { setSelectedConvo(convo); setIsSidebarOpen(false); }}
+                                <motion.div key={convo._id} onClick={() => { setSelectedConvo(convo); closeSidebarOnMobile(); }}
                                     className={`flex items-center gap-3 px-3 py-2.5 rounded-lg cursor-pointer transition-all ${isActive ? 'bg-white/10' : 'hover:bg-white/5'}`}>
                                     <div className="relative">
                                         {customAv ? (
@@ -369,11 +411,14 @@ export default function DMsPage() {
                                             }`} />
                                     </div>
                                     <div className="flex-1 min-w-0">
-                                        <p className={`text-sm truncate ${isActive ? 'text-white font-medium' : 'text-white/70'}`}>{displayName}</p>
+                                        <p className={`text-sm truncate ${isActive || dmUnread[convo._id] ? 'text-white font-medium' : 'text-white/70'}`}>{displayName}</p>
                                         {convo.lastMessage && (
-                                            <p className="text-[11px] text-white/30 truncate">{typeof convo.lastMessage === 'string' ? convo.lastMessage : convo.lastMessage.content || ''}</p>
+                                            <p className={`text-[11px] truncate ${dmUnread[convo._id] ? 'text-white/60' : 'text-white/30'}`}>{typeof convo.lastMessage === 'string' ? convo.lastMessage : convo.lastMessage.content || (convo.lastMessage.attachments?.length ? 'Attachment' : '')}</p>
                                         )}
                                     </div>
+                                    {!isActive && dmUnread[convo._id] > 0 && (
+                                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center flex-shrink-0" aria-label={`${dmUnread[convo._id]} unread`}>{dmUnread[convo._id] > 99 ? '99+' : dmUnread[convo._id]}</span>
+                                    )}
                                 </motion.div>
                             );
                         })
@@ -449,7 +494,7 @@ export default function DMsPage() {
                                     <FiPhone className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
                                 </button>
                                 <button onClick={() => initiateCall && initiateCall(getOtherUser(selectedConvo)._id, selectedConvo?._id, 'video')}
-                                    className="hidden sm:block p-1.5 sm:p-2 rounded-lg hover:bg-white/10 text-white/30 hover:text-indigo-400 transition-colors" title="Video Call">
+                                    className="p-1.5 sm:p-2 rounded-lg hover:bg-white/10 text-white/30 hover:text-indigo-400 transition-colors" title="Video Call">
                                     <FiVideo className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
                                 </button>
                                 <button onClick={() => setShowSearch(true)}
@@ -457,7 +502,7 @@ export default function DMsPage() {
                                     <FiSearch className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
                                 </button>
                                 <button onClick={() => setShowBgPicker(true)}
-                                    className="hidden sm:block p-1.5 sm:p-2 rounded-lg hover:bg-white/10 text-white/30 hover:text-pink-400 transition-colors" title="Change Background">
+                                    className="p-1.5 sm:p-2 rounded-lg hover:bg-white/10 text-white/30 hover:text-pink-400 transition-colors" title="Change Background">
                                     <FiImage className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
                                 </button>
                             </div>
@@ -574,16 +619,25 @@ export default function DMsPage() {
 
                                             <div className={`absolute -top-3 ${isMine ? 'left-2 flex-row-reverse' : 'right-2'} opacity-0 group-hover:opacity-100 transition-opacity`}>
                                                 <div className="flex items-center bg-dark-800 rounded-lg border border-white/10 shadow-xl">
-                                                    <button onClick={() => setShowEmojiPicker(showEmojiPicker === msg._id ? null : msg._id)}
-                                                        className="p-1.5 hover:bg-white/10 rounded-lg text-white/30 hover:text-white transition-colors" title="React"><FiSmile className="w-4 h-4" /></button>
+                                                    <button onClick={(e) => {
+                                                        if (showEmojiPicker === msg._id) { setShowEmojiPicker(null); return; }
+                                                        const r = e.currentTarget.getBoundingClientRect();
+                                                        const w = Math.min(350, window.innerWidth - 16), h = Math.min(450, window.innerHeight - 16);
+                                                        const below = r.bottom + 6 + h <= window.innerHeight;
+                                                        setReactPickerPos({ top: below ? r.bottom + 6 : Math.max(8, r.top - 6 - h), left: Math.min(Math.max(8, isMine ? r.left : r.right - w), window.innerWidth - w - 8), width: w, height: h });
+                                                        setShowEmojiPicker(msg._id);
+                                                    }}
+                                                        className="p-1.5 hover:bg-white/10 rounded-lg text-white/30 hover:text-white transition-colors" title="React" aria-label="React"><FiSmile className="w-4 h-4" /></button>
                                                 </div>
-                                                {showEmojiPicker === msg._id && (
-                                                    <div className={`absolute top-8 ${isMine ? 'left-0' : 'right-0'} z-50`}>
-                                                        <div className="fixed inset-0" onClick={() => setShowEmojiPicker(null)} />
-                                                        <div className="relative">
-                                                            <EmojiPicker onEmojiClick={(emojiObject) => handleReaction(msg._id, emojiObject.emoji)} theme="dark" emojiStyle={EmojiStyle.NATIVE} />
+                                                {showEmojiPicker === msg._id && typeof document !== 'undefined' && createPortal(
+                                                    <div className="fixed inset-0 z-[60]">
+                                                        <div className="absolute inset-0" onClick={() => setShowEmojiPicker(null)} />
+                                                        <div className="absolute" style={{ top: reactPickerPos.top, left: reactPickerPos.left, width: reactPickerPos.width }}>
+                                                            <EmojiPicker onEmojiClick={(emojiObject) => handleReaction(msg._id, emojiObject.emoji)} theme="dark" emojiStyle={EmojiStyle.NATIVE}
+                                                                width={reactPickerPos.width} height={reactPickerPos.height} />
                                                         </div>
-                                                    </div>
+                                                    </div>,
+                                                    document.body
                                                 )}
                                             </div>
                                         </div>

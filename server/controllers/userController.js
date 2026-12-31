@@ -120,7 +120,8 @@ exports.updateProfile = async (req, res, next) => {
             updates.avatar = { prebuilt: prebuiltAvatar };
         }
 
-        const user = await User.findByIdAndUpdate(req.user._id, updates, { new: true, runValidators: true });
+        // +password +faceImageUrl only so toJSON reports hasPassword / hasFaceId correctly (both are removed from the reply)
+        const user = await User.findByIdAndUpdate(req.user._id, updates, { new: true, runValidators: true }).select('+password +faceImageUrl');
 
         await ActivityLog.create({
             user: req.user._id,
@@ -166,7 +167,7 @@ exports.uploadAvatar = async (req, res, next) => {
             req.user._id,
             { avatar: result },
             { new: true }
-        );
+        ).select('+password +faceImageUrl');
 
         res.json({ user });
     } catch (error) {

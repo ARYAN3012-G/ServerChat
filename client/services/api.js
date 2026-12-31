@@ -60,7 +60,10 @@ api.interceptors.response.use(
     async (error) => {
         const originalRequest = error.config;
 
-        if (error.response?.status === 401 && !originalRequest._retry) {
+        // A 401 from a sign-in call (wrong password, bad 2FA code...) is the answer itself, not an expired session:
+        // pass the server's message through instead of trying to refresh.
+        const isSignInCall = /^\/?auth\/(login|register|verify-2fa|face-login|phone-login|forgot-password|reset-password|refresh-token)\b/.test(originalRequest?.url || '');
+        if (error.response?.status === 401 && !originalRequest._retry && !isSignInCall) {
             originalRequest._retry = true;
             try {
                 const accessToken = await refreshAccessToken();

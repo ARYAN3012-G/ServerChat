@@ -325,8 +325,21 @@ export default function CallProvider({ children }) {
         };
 
         // When the callee answers → caller creates the WebRTC offer
+        const myId = () => String(userRef.current?._id || '');
+        const isCurrentCall = (sessionId) => {
+            if (!sessionId) return true;
+            const ids = [activeCallRef.current?._id, incomingCallRef.current?.session?._id].filter(Boolean).map(String);
+            return ids.length === 0 || ids.includes(String(sessionId)) || activeCallRef.current?._id === 'pending';
+        };
+
         const handleAnswered = async ({ session, userId }) => {
             console.log('[CallProvider] CALL ANSWERED!', { session, userId });
+            // Only the caller reacts: the answerer already set up its side in answerCall.
+            // Our other devices that were still ringing just stop ringing.
+            if (String(userId) === myId()) {
+                if (!activeCallRef.current) { clearTimeout(incomingTimeoutRef.current); setIncomingCall(null); setCallStatus('idle'); }
+                return;
+            }
             setCallType(session.type || 'voice');
             setActiveCall(session);
             setIncomingCall(null);
@@ -380,12 +393,14 @@ export default function CallProvider({ children }) {
             }
         };
 
-        const handleEnded = () => {
+        const handleEnded = ({ sessionId } = {}) => {
+            if (!isCurrentCall(sessionId)) return;   // a late event from an earlier call
             console.log('[CallProvider] CALL ENDED');
             cleanupCall();
         };
 
-        const handleRejected = () => {
+        const handleRejected = ({ sessionId } = {}) => {
+            if (!isCurrentCall(sessionId)) return;
             console.log('[CallProvider] CALL REJECTED');
             cleanupCall();
         };
@@ -393,7 +408,10 @@ export default function CallProvider({ children }) {
         // Answerer receives the offer → creates answer
         const handleOffer = async ({ offer, sessionId, from }) => {
             console.log('[CallProvider] RECEIVED OFFER from:', from);
+            if (String(from) === myId()) return;   // never answer our own offer
+            if (!isCurrentCall(sessionId)) return;
             try {
+                peerRef.current?.close();
                 const pc = createPeerConnection(from);
                 peerRef.current = pc;
 
@@ -435,6 +453,7 @@ export default function CallProvider({ children }) {
                     answer,
                     sessionId,
                 });
+                setCallStatus('active');
             } catch (err) {
                 console.error('[CallProvider] Handle offer error:', err);
             }
@@ -468,7 +487,13 @@ export default function CallProvider({ children }) {
             console.log('[CallProvider] Media toggled:', { userId, type, enabled });
         };
 
+        // Our call is ringing on the other side: keep its real id so hanging up now cancels it there too
+        const handleRinging = ({ sessionId }) => {
+            setActiveCall(prev => (prev && prev._id === 'pending' ? { ...prev, _id: sessionId } : prev));
+        };
+
         socket.on('call:incoming', handleIncoming);
+        socket.on('call:ringing', handleRinging);
         socket.on('call:answered', handleAnswered);
         socket.on('call:ended', handleEnded);
         socket.on('call:rejected', handleRejected);
@@ -479,6 +504,7 @@ export default function CallProvider({ children }) {
 
         return () => {
             socket.off('call:incoming', handleIncoming);
+            socket.off('call:ringing', handleRinging);
             socket.off('call:answered', handleAnswered);
             socket.off('call:ended', handleEnded);
             socket.off('call:rejected', handleRejected);

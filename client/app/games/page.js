@@ -50,7 +50,7 @@ export default function GamesPage() {
             {sidebarOpen && <div className="fixed inset-0 bg-black/60 z-30 md:hidden" onClick={() => setSidebarOpen(false)} />}
 
             {/* Sidebar */}
-            <div className={`${sidebarOpen ? 'translate-x-0' : '-translate-x-full'} md:translate-x-0 fixed md:static z-40 w-[72px] bg-[#080a14] flex flex-col items-center py-3 gap-2 border-r border-white/5 h-full transition-transform duration-200`}>
+            <div className={`${sidebarOpen ? 'translate-x-0' : '-translate-x-full max-md:invisible'} md:translate-x-0 fixed md:static z-40 w-[72px] bg-[#080a14] flex flex-col items-center py-3 gap-2 border-r border-white/5 h-full transition-transform duration-200`}>
                 <motion.div whileHover={{ borderRadius: '35%' }} onClick={() => router.push('/channels')}
                     className="w-12 h-12 rounded-full bg-white/5 flex items-center justify-center text-indigo-400 hover:text-white hover:bg-indigo-500 cursor-pointer transition-all" title="Back to Chat">
                     <FiArrowLeft className="w-6 h-6" />

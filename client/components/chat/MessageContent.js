@@ -7,13 +7,18 @@ import { Fragment } from 'react';
  *   @mentions highlighted (stronger when it is you or @everyone)
  *   :custom_emoji: from the current server rendered as images
  *   http(s) links clickable (opened in a new tab, no referrer)
- *   basic formatting: `code`, **bold**, *italic*, ~~strike~~
+ *   basic formatting: ```code blocks```, `code`, **bold**, *italic* / _italic_, ~~strike~~
  * Everything is rendered as React text nodes, never as HTML, so message content cannot inject markup.
  */
 const TOKEN_RE = /(https?:\/\/[^\s<>"']+|@\w+|:[a-z0-9_]{2,32}:)/gi;
 
-// Basic formatting: `code`, **bold**, ~~strike~~, *italic* (code first, so nothing inside it is formatted)
-const FORMAT_RE = /(`[^`\n]+`|\*\*[^*\n]+?\*\*|~~[^~\n]+?~~|\*[^*\s][^*\n]*?\*)/g;
+// Fenced code blocks: ```optional-language\n ... ```
+const FENCE_RE = /```(?:[\w+#-]*\n)?([\s\S]*?)```/g;
+
+// Basic formatting: links (kept whole, so * or _ inside a URL is never formatted), `code`, **bold**, ~~strike~~,
+// *italic*, _italic_ (underscores only at word edges, so snake_case and @user_name stay as typed)
+const URL_RE = /^https?:\/\//i;
+const FORMAT_RE = /(https?:\/\/[^\s<>"']+|`[^`\n]+`|\*\*[^*\n]+?\*\*|~~[^~\n]+?~~|\*[^*\s][^*\n]*?\*|(?<![\w])_[^_\s][^_\n]*?_(?![\w]))/g;
 
 export default function MessageContent({ content, emojis = [], me, className = '' }) {
     if (!content) return null;
@@ -54,6 +59,7 @@ export default function MessageContent({ content, emojis = [], me, className = '
     const renderFormatted = (text, keyPrefix) => text.split(FORMAT_RE).map((part, i) => {
         const key = `${keyPrefix}.${i}`;
         if (!part) return null;
+        if (URL_RE.test(part)) return <Fragment key={key}>{renderTokens(part, key)}</Fragment>;
         if (part.length > 2 && part.startsWith('`') && part.endsWith('`')) {
             return <code key={key} className="px-1 py-0.5 rounded bg-white/10 text-[0.85em] font-mono text-pink-200">{part.slice(1, -1)}</code>;
         }
@@ -66,13 +72,30 @@ export default function MessageContent({ content, emojis = [], me, className = '
         if (part.length > 2 && part.startsWith('*') && part.endsWith('*') && !part.startsWith('**')) {
             return <em key={key}>{renderFormatted(part.slice(1, -1), key)}</em>;
         }
+        if (part.length > 2 && part.startsWith('_') && part.endsWith('_')) {
+            return <em key={key}>{renderFormatted(part.slice(1, -1), key)}</em>;
+        }
         return <Fragment key={key}>{renderTokens(part, key)}</Fragment>;
     });
 
+    // Split out fenced code blocks first; everything else gets inline formatting.
+    const blocks = [];
+    let last = 0, n = 0;
+    for (const m of content.matchAll(FENCE_RE)) {
+        if (m.index > last) blocks.push(<Fragment key={`t${n++}`}>{renderFormatted(content.slice(last, m.index).replace(/\n$/, ''), `t${n}`)}</Fragment>);
+        blocks.push(
+            <pre key={`c${n++}`} className="my-1 max-w-full overflow-x-auto rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-[0.8rem] leading-relaxed font-mono text-pink-100 whitespace-pre">
+                <code>{m[1].replace(/\n$/, '')}</code>
+            </pre>
+        );
+        last = m.index + m[0].length;
+    }
+    if (last < content.length) blocks.push(<Fragment key={`t${n++}`}>{renderFormatted(content.slice(last).replace(/^\n/, ''), `t${n}`)}</Fragment>);
+
     return (
-        <p className={`text-white/70 text-sm mt-0.5 whitespace-pre-wrap break-words ${className}`}>
-            {renderFormatted(content, 'm')}
-        </p>
+        <div className={`text-white/70 text-sm mt-0.5 whitespace-pre-wrap break-words min-w-0 ${className}`}>
+            {blocks}
+        </div>
     );
 }
 

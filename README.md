@@ -13,7 +13,7 @@
 | Scale tested | **1,000 concurrent users**, 38.6K message deliveries/s, **p95 33 ms** on 2 instances ([load test](loadtest/README.md)) |
 | Horizontal scaling | Socket.IO **Redis adapter** + **Nginx** load balancing across API instances |
 | Security | Channel-level authorization on every REST route and socket event, JWT, TOTP 2FA, OAuth, rate limits |
-| Quality | 51 Jest tests (REST + Socket.IO + unit) on in-memory MongoDB, run in **GitHub Actions** |
+| Quality | 55 Jest tests (REST + Socket.IO + unit) on in-memory MongoDB; GitHub Actions workflow included |
 | Codebase | 122 REST endpoints · 58 Socket.IO events · 14 MongoDB collections |
 
 ---
@@ -190,7 +190,7 @@ Socket.IO server on a random port. The suite covers:
   non-readers), cursor paging, edit history, polls, the scheduler (each item sent exactly once),
   link-preview SSRF guards, custom emoji, invites, push
 
-51 tests in 5 suites. A browser test (Puppeteer, two users) was also run against a local
+55 tests in 6 suites. A browser test (Puppeteer, two users) was also run against a local
 build: unread and mention badges, seen receipts, live polls, link previews, custom emoji,
 edit history, jump to message, scheduled messages, reminders, announcement lock, timeout,
 admin tabs, and offline catch-up all passed (18/18).

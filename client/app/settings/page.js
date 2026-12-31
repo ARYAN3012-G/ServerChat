@@ -320,7 +320,7 @@ export default function SettingsPage() {
             )}
 
             {/* Sidebar */}
-            <div className={`fixed inset-y-0 left-0 z-50 w-56 bg-[var(--sc-bg-surface)] border-r border-[var(--sc-border)] flex flex-col transform transition-transform duration-300 md:relative md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+            <div className={`fixed inset-y-0 left-0 z-50 w-56 bg-[var(--sc-bg-surface)] border-r border-[var(--sc-border)] flex flex-col transform transition-transform duration-300 md:relative md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full max-md:invisible'}`}>
                 <div className="p-4 border-b border-[var(--sc-border)]">
                     <button onClick={() => router.push('/channels')} className="flex items-center gap-2 text-[var(--sc-text-muted)] hover:text-[var(--sc-text)] text-sm transition-colors mb-4"><FiArrowLeft className="w-4 h-4" /> Back to Chat</button>
                     <h2 className="text-lg font-bold">Settings</h2>

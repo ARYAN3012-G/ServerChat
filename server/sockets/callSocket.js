@@ -49,6 +49,8 @@ module.exports = (io, socket) => {
 
             const session = await CallSession.create(sessionPayload);
             socket.join(`call:${session._id}`);
+            // The callee's devices join now too, so a hang-up while ringing (call:ended) reaches them
+            io.in(`user:${targetUserId}`).socketsJoin(`call:${session._id}`);
 
             await session.populate(['initiator', 'participants.user']);
 
@@ -56,6 +58,8 @@ module.exports = (io, socket) => {
                 session,
                 from: { userId: socket.userId, username: socket.username },
             });
+            // The caller learns the session id now, so hanging up while it rings stops the other side ringing
+            socket.emit('call:ringing', { sessionId: session._id });
         } catch (error) {
             logger.error(`Call initiate error: ${error.message}`);
         }
@@ -74,7 +78,9 @@ module.exports = (io, socket) => {
             await session.save();
 
             socket.join(`call:${sessionId}`);
-            io.to(`call:${sessionId}`).emit('call:answered', {
+            // Only the others (the caller) react to "answered": the caller makes the WebRTC offer.
+            // Sending it back to the answerer made both sides create offers (two peer connections).
+            socket.to(`call:${sessionId}`).emit('call:answered', {
                 session: await session.populate('participants.user', 'username avatar'),
                 userId: socket.userId,
             });
@@ -120,7 +126,8 @@ module.exports = (io, socket) => {
             const session = await CallSession.findById(sessionId);
             if (!session) return;
 
-            session.status = 'ended';
+            const answered = Boolean(session.startedAt);
+            session.status = answered ? 'ended' : 'missed';   // hung up while it was still ringing
             session.endedAt = new Date();
             if (session.startedAt) {
                 session.duration = Math.floor((session.endedAt - session.startedAt) / 1000);
@@ -137,10 +144,13 @@ module.exports = (io, socket) => {
                 io,
                 session.channel?.toString(),
                 session.initiator,
-                `${callTypeIcon} ${session.type === 'video' ? 'Video' : 'Voice'} call ended. ${durationText}`
+                answered
+                    ? `${callTypeIcon} ${session.type === 'video' ? 'Video' : 'Voice'} call ended. ${durationText}`
+                    : `${callTypeIcon} Missed ${session.type === 'video' ? 'video' : 'voice'} call`
             );
 
             io.to(`call:${sessionId}`).emit('call:ended', { sessionId });
+            io.in(`call:${sessionId}`).socketsLeave(`call:${sessionId}`);   // finished calls keep no members
         } catch (error) {
             logger.error(`Call end error: ${error.message}`);
         }
@@ -176,6 +186,7 @@ module.exports = (io, socket) => {
             }
 
             io.to(`call:${sessionId}`).emit('call:rejected', { sessionId });
+            io.in(`call:${sessionId}`).socketsLeave(`call:${sessionId}`);
         } catch (error) {
             logger.error(`Call reject error: ${error.message}`);
         }
