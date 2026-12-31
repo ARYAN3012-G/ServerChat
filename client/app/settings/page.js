@@ -7,6 +7,8 @@ import { FiArrowLeft, FiUser, FiLock, FiMoon, FiSun, FiBell, FiSave, FiCheck, Fi
 import dynamic from 'next/dynamic';
 const AvatarPicker = dynamic(() => import('../../components/AvatarPicker'), { ssr: false });
 import { useAuth } from '../../hooks/useAuth';
+import { useDispatch } from 'react-redux';
+import { updateUser } from '../../redux/authSlice';
 import PushSettings from '../../components/PushSettings';
 import api from '../../services/api';
 import toast from 'react-hot-toast';
@@ -15,6 +17,7 @@ import BlockedUsersTab from '../../components/BlockedUsersTab';
 export default function SettingsPage() {
     const router = useRouter();
     const { user, isAuthenticated, loading, logout } = useAuth();
+    const dispatch = useDispatch();
     const [tab, setTab] = useState('account');
     const [username, setUsername] = useState('');
     const [bio, setBio] = useState('');
@@ -179,8 +182,14 @@ export default function SettingsPage() {
         }
 
         setError(''); setSaved(false);
-        try { await api.put('/users/profile', { username, bio, customStatus: { text: customStatus }, banner, accentColor, preferences: { background, theme, notifications: notifSettings } }); setSaved(true); setTimeout(() => setSaved(false), 2000); }
-        catch (e) { setError(e.response?.data?.message || 'Failed'); }
+        try {
+            const { data } = await api.put('/users/profile', { username, bio, customStatus: { text: customStatus }, banner, accentColor, preferences: { background, theme, notifications: notifSettings } });
+            // Apply right away (background, banner, theme...) instead of after a reload
+            if (data?.user) dispatch(updateUser(data.user));
+            setSaved(true); setTimeout(() => setSaved(false), 2000);
+            toast.success('Saved');
+        }
+        catch (e) { setError(e.response?.data?.message || 'Failed'); toast.error(e.response?.data?.message || 'Could not save'); }
     };
 
     const handleChangePassword = async () => {
@@ -205,17 +214,17 @@ export default function SettingsPage() {
     };
 
     const proFeatures = [
-        { icon: '🎨', label: 'Premium Backgrounds', desc: '8 exclusive DM + app backgrounds' },
+        { icon: '🎨', label: 'Premium Backgrounds', desc: '8 DM chat + 3 animated app backgrounds, or your own image' },
         { icon: '📁', label: '100 MB Uploads', desc: '10× larger file uploads' },
         { icon: '⚡', label: 'Premium Badge', desc: 'Gold badge on profile & messages' },
         { icon: '🎭', label: 'Animated Avatar', desc: 'Upload GIFs as profile picture' },
         { icon: '🖼️', label: 'Profile Banner', desc: 'Custom banner image on profile' },
         { icon: '📝', label: 'Extended Bio', desc: '500 characters (vs 200 free)' },
-        { icon: '🖥️', label: 'HD Screen Share', desc: '1080p / 30fps quality' },
-        { icon: '🎵', label: 'Music Room Priority', desc: 'DJ controls & queue priority' },
-        { icon: '💬', label: 'Custom Emoji', desc: 'Use custom emojis everywhere' },
-        { icon: '✅', label: 'Read Receipts', desc: 'See who read your messages' },
-        { icon: '🚀', label: 'Server Boost', desc: '500 member limit for owned servers' },
+        { icon: '🖥️', label: 'HD Screen Share', desc: '1080p / 30fps (Free: 720p / 15fps)' },
+        { icon: '🎵', label: 'Music Room Priority', desc: 'Your song requests jump the queue' },
+        { icon: '💬', label: 'Custom Emoji', desc: "Use your servers' emoji in any server or DM" },
+        { icon: '✅', label: 'Read Receipts', desc: 'See exactly who read your messages, and when' },
+        { icon: '🚀', label: 'Server Boost', desc: 'Your servers hold 500 members (Free: 100)' },
     ];
 
     const tabs = [
@@ -675,8 +684,8 @@ export default function SettingsPage() {
                                         <p className="text-sm text-[var(--sc-text-muted)] mb-4">Paste an image or GIF URL to use as your app background.</p>
                                         <div className="relative">
                                             <input
-                                                value={background}
-                                                onChange={(e) => setBackground(e.target.value)}
+                                                value={/^https?:\/\//i.test(background) || (background && !['stars', 'matrix', 'cyberpunk', 'aurora', 'particles', 'waves'].includes(background)) ? background : ''}
+                                                onChange={(e) => setBackground(e.target.value.trim())}
                                                 disabled={subscription?.tier !== 'pro'}
                                                 placeholder={subscription?.tier === 'pro' ? "https://example.com/animated-bg.gif" : "Subscribe to Pro to use custom URLs"}
                                                 className={`w-full bg-[var(--sc-bg-elevated)] border border-[var(--sc-border)] rounded-xl px-4 py-3 text-sm outline-none text-[var(--sc-text)] focus:ring-2 focus:ring-indigo-500 transition-all placeholder-[var(--sc-text-muted)] ${subscription?.tier !== 'pro' ? 'opacity-50 cursor-not-allowed pr-10' : ''}`}
@@ -750,7 +759,10 @@ export default function SettingsPage() {
                                     <p className="text-white/60 text-sm mb-2">
                                         Status: <span className={`font-semibold ${subscription?.status === 'active' ? 'text-emerald-300' : 'text-white/50'}`}>{subscription?.status || 'inactive'}</span>
                                     </p>
-                                    {subscription?.currentPeriodEnd && subscription?.tier === 'pro' && (
+                                    {subscription?.complimentary && (
+                                        <p className="text-white/80 text-xs font-semibold">Complimentary · site admin · never expires</p>
+                                    )}
+                                    {subscription?.currentPeriodEnd && subscription?.tier === 'pro' && !subscription?.complimentary && (
                                         <p className="text-white/40 text-xs">
                                             {subscription.cancelAtPeriodEnd ? 'Cancels' : 'Renews'}: {new Date(subscription.currentPeriodEnd).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}
                                         </p>
@@ -815,7 +827,7 @@ export default function SettingsPage() {
                                 )}
 
                                 {/* Cancel Button (for Pro users) */}
-                                {subscription?.tier === 'pro' && subscription?.status === 'active' && !subscription?.cancelAtPeriodEnd && (
+                                {subscription?.tier === 'pro' && subscription?.status === 'active' && !subscription?.cancelAtPeriodEnd && !subscription?.complimentary && (
                                     <div className="mb-6">
                                         <button onClick={async () => {
                                             if (!confirm('Are you sure you want to cancel? You\'ll keep Pro features until the end of your billing period.')) return;

@@ -17,6 +17,7 @@ const { connectRedis, getRedis } = require('./config/redis');
 const { connectCloudinary } = require('./config/cloudinary');
 const { initializeSocket, attachRedisAdapter } = require('./sockets');
 const { startScheduler, stopScheduler } = require('./services/scheduler');
+const { startSubscriptionSweep, stopSubscriptionSweep } = require('./services/subscription');
 const { logger } = require('./config/logger');
 const errorHandler = require('./middleware/errorHandler');
 
@@ -136,11 +137,13 @@ const start = async () => {
     logger.info(`📡 Environment: ${process.env.NODE_ENV || 'development'}`);
   });
   startScheduler(io);
+  startSubscriptionSweep();
 
   // Graceful shutdown: stop accepting connections, close sockets and the database, then exit
   const shutdown = (signal) => {
     logger.info(`${signal} received, shutting down`);
     stopScheduler();
+    stopSubscriptionSweep();
     io.close();
     server.close(() => mongoose.connection.close(false).finally(() => process.exit(0)));
     setTimeout(() => process.exit(1), 10000).unref();

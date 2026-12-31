@@ -1,5 +1,6 @@
 'use client';
 
+import { isProUser } from '../utils/chat';
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { useSelector } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -36,7 +37,7 @@ const PREMIUM_AVATARS = [
 
 export default function AvatarPicker({ isOpen, onClose, currentAvatar, onAvatarChange, username }) {
     const { user } = useSelector(state => state.auth);
-    const isPro = user?.subscription?.tier === 'pro';
+    const isPro = isProUser(user);
 
     const [activeTab, setActiveTab] = useState('gallery');
     const [uploading, setUploading] = useState(false);

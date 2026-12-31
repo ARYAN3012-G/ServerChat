@@ -13,7 +13,7 @@
 | Scale tested | **1,000 concurrent users**, 38.6K message deliveries/s, **p95 33 ms** on 2 instances ([load test](loadtest/README.md)) |
 | Horizontal scaling | Socket.IO **Redis adapter** + **Nginx** load balancing across API instances |
 | Security | Channel-level authorization on every REST route and socket event, JWT, TOTP 2FA, OAuth, rate limits |
-| Quality | 40 Jest tests (REST + Socket.IO + unit) on in-memory MongoDB, run in **GitHub Actions** |
+| Quality | 51 Jest tests (REST + Socket.IO + unit) on in-memory MongoDB, run in **GitHub Actions** |
 | Codebase | 122 REST endpoints · 58 Socket.IO events · 14 MongoDB collections |
 
 ---
@@ -53,6 +53,10 @@
 - **Server moderation**: role hierarchy (no one can act on an equal or higher role), kick, ban,
   timeout, slow mode, announcement channels (who may post), and a per-server **audit log**
 - **Invite links** with expiry and use limits, listed and revocable by admins
+- **ServerChat Pro** (Razorpay, ₹50/month), enforced on the server: 100 MB uploads, GIF avatars,
+  500-character bio, profile banner and accent colour, premium and custom backgrounds, HD screen
+  share, 500-member servers (Free: 100), music-queue priority, "read by" receipts, and custom emoji
+  usable in any server or DM. Site admins always have Pro; lapsed plans return to Free automatically
 - **Gemini support assistant** with a "talk to a human" hand-off to admins
 
 ---
@@ -186,7 +190,7 @@ Socket.IO server on a random port. The suite covers:
   non-readers), cursor paging, edit history, polls, the scheduler (each item sent exactly once),
   link-preview SSRF guards, custom emoji, invites, push
 
-40 tests in 4 suites. A browser test (Puppeteer, two users) was also run against a local
+51 tests in 5 suites. A browser test (Puppeteer, two users) was also run against a local
 build: unread and mention badges, seen receipts, live polls, link previews, custom emoji,
 edit history, jump to message, scheduled messages, reminders, announcement lock, timeout,
 admin tabs, and offline catch-up all passed (18/18).

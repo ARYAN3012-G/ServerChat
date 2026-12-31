@@ -10,6 +10,8 @@ import { setMessages, addMessage, setViewingChannel } from '../../redux/chatSlic
 import DeliveryStatus from '../../components/chat/DeliveryStatus';
 import MessageContent from '../../components/chat/MessageContent';
 import ZoomableImage from '../../components/chat/ZoomableImage';
+import { isProUser } from '../../utils/chat';
+import useMyEmojis from '../../hooks/useMyEmojis';
 import { useAuth } from '../../hooks/useAuth';
 import { useSocket } from '../../hooks/useSocket';
 import { useCall } from '../../components/CallProvider';
@@ -33,6 +35,7 @@ export default function DMsPage() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const { user, isAuthenticated, loading, logout } = useAuth();
+    const myEmojis = useMyEmojis(isProUser(user));
     const { sendMessage, reactToMessage, retryMessage, discardFailedMessage, markMessageRead } = useSocket();
     const { initiateCall } = useCall() || {};
 
@@ -520,13 +523,13 @@ export default function DMsPage() {
                                                 </span>
                                                 <span className="text-[10px] text-white/20 flex items-center gap-1">
                                                     {new Date(msg.createdAt || Date.now()).toLocaleTimeString()}
-                                                    <DeliveryStatus message={msg} userId={user?._id} onRetry={retryMessage} onDiscard={discardFailedMessage} />
+                                                    <DeliveryStatus message={msg} userId={user?._id} onRetry={retryMessage} onDiscard={discardFailedMessage} showReaders={isProUser(user)} />
                                                 </span>
                                             </div>
                                             <div className={`flex flex-col gap-1 mt-1 ${isMine ? 'items-end' : 'items-start'}`}>
                                                 {msg.content && (
                                                     <div className={`inline-block px-3 py-2 rounded-2xl text-sm ${isMine ? 'bg-indigo-500/20 text-white rounded-tr-md' : 'bg-white/5 text-white/80 rounded-tl-md'}`}>
-                                                        <MessageContent content={msg.content} me={user?.username} className="!mt-0 !text-current" />
+                                                        <MessageContent content={msg.content} emojis={msg.emojis} me={user?.username} className="!mt-0 !text-current" />
                                                     </div>
                                                 )}
                                                 {msg.attachments?.length > 0 && (
@@ -629,6 +632,18 @@ export default function DMsPage() {
                                     <>
                                         <div className="fixed inset-0 z-40" onClick={() => setShowInputEmojiPicker(false)} />
                                         <div className="absolute bottom-16 left-0 sm:left-4 z-50 shadow-2xl">
+                                            {myEmojis.length > 0 && (
+                                                <div className="p-2 mb-1 bg-dark-800 border border-white/10 rounded-lg max-w-[350px] max-h-40 overflow-y-auto">
+                                                    <p className="text-[10px] font-bold uppercase tracking-wider text-amber-400/70 mb-1 px-1">Your servers' emoji · Pro</p>
+                                                    <div className="flex flex-wrap gap-1">
+                                                        {myEmojis.map(e => (
+                                                            <button key={`${e.serverId}-${e.name}`} onClick={() => { setMessageInput(prev => `${prev}:${e.name}: `); setShowInputEmojiPicker(false); }} title={`:${e.name}: · ${e.serverName}`} className="p-1 rounded hover:bg-white/10">
+                                                                <img src={e.url} alt={e.name} className="w-6 h-6 object-contain" />
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            )}
                                             <EmojiPicker onEmojiClick={onEmojiClick} theme="dark" emojiStyle={EmojiStyle.NATIVE} width="min(350px, calc(100vw - 1rem))" height={400} />
                                         </div>
                                     </>

@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { needsReconcile, reconcile } = require('../services/subscription');
 
 const auth = async (req, res, next) => {
     try {
@@ -19,6 +20,9 @@ const auth = async (req, res, next) => {
         if (user.isBanned) {
             return res.status(403).json({ message: 'Account has been suspended' });
         }
+
+        // Admins always have Pro; expired paid plans fall back to Free
+        if (needsReconcile(user)) await reconcile(user);
 
         req.user = user;
         next();

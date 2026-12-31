@@ -295,3 +295,23 @@
 [data-theme='light'] .bg-\[\#040407\]\/70 {
   background-color: rgba(255, 255, 255, 0.7) !important;
 }
+
+/* ═══ APP BACKGROUNDS (Settings → Appearance) ═══ */
+/* With a background chosen, the main panels become see-through so it shows behind the chat */
+html[data-app-bg='1'] body { background: transparent !important; }
+html[data-app-bg='1'] .bg-dark-950 { background-color: rgb(4 4 7 / 0.45) !important; }
+html[data-app-bg='1'] .bg-dark-900 { background-color: rgb(9 9 15 / 0.3) !important; }
+html[data-app-bg='1'] .bg-dark-800 { background-color: rgb(14 16 24 / 0.6) !important; }
+html[data-theme='light'][data-app-bg='1'] .bg-dark-950 { background-color: rgb(243 244 246 / 0.7) !important; }
+html[data-theme='light'][data-app-bg='1'] .bg-dark-900 { background-color: rgb(255 255 255 / 0.6) !important; }
+html[data-theme='light'][data-app-bg='1'] .bg-dark-800 { background-color: rgb(249 250 251 / 0.75) !important; }
+
+/* ═══ LIGHT THEME: gaps found in testing ═══ */
+[data-theme='light'] .bg-dark-950 { background-color: #f3f4f6 !important; }
+[data-theme='light'] .bg-dark-950\/30,
+[data-theme='light'] .bg-dark-950\/50 { background-color: #f3f4f6 !important; }
+[data-theme='light'] .hover\:bg-dark-950\/80:hover { background-color: #e5e7eb !important; }
+[data-theme='light'] .placeholder-white\/30::placeholder,
+[data-theme='light'] .placeholder-white\/40::placeholder { color: #9ca3af !important; }
+[data-theme='light'] input.text-white,
+[data-theme='light'] textarea.text-white { color: #111827 !important; }

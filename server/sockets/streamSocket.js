@@ -1,5 +1,7 @@
 const { logger } = require('../config/logger');
 const MusicSession = require('../models/MusicSession');
+const User = require('../models/User');
+const { hasPro } = require('../services/subscription');
 
 // In-memory music room state (persists track/playback state for late joiners)
 const musicRooms = new Map();
@@ -176,8 +178,8 @@ module.exports = (io, socket) => {
     });
 
     // ── DJ Queue: Request a song ──
-    socket.on('music:queue-request', (data) => {
-        const { roomId, track } = data;
+    socket.on('music:queue-request', async (data) => {
+        const { roomId, track } = data || {};
         if (!musicRooms.has(roomId) || !track) return;
         const room = musicRooms.get(roomId);
 
@@ -190,14 +192,28 @@ module.exports = (io, socket) => {
             return;
         }
 
+        // Music Room Priority: requests from Pro members go ahead of other pending requests
+        let priority = false;
+        try {
+            const requester = await User.findById(socket.userId, 'role subscription').lean();
+            priority = hasPro(requester);
+        } catch { /* treat as a normal request */ }
+
         const queueItem = {
             ...track,
             requestedBy: { userId: socket.userId, username: socket.username },
             status: 'pending',
+            priority,
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         };
 
-        room.queue.push(queueItem);
+        if (priority) {
+            // after other priority requests, before the first normal pending request
+            const at = room.queue.findIndex(q => q.status === 'pending' && !q.priority);
+            if (at === -1) room.queue.push(queueItem); else room.queue.splice(at, 0, queueItem);
+        } else {
+            room.queue.push(queueItem);
+        }
 
         // Notify everyone in the room
         io.to(`stream:${roomId}`).emit('music:queue-updated', {

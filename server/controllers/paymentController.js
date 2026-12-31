@@ -5,42 +5,15 @@ const Payment = require('../models/Payment');
 const User = require('../models/User');
 const { logger } = require('../config/logger');
 
-// Pro features definition
-function getProFeatures() {
-    return {
-        premiumBackgrounds: true,
-        premiumBadge: true,
-        uploadLimit: 100, // MB
-        animatedAvatar: true,
-        profileBanner: true,
-        extendedBio: true,
-        hdScreenShare: true,
-        customEmoji: true,
-        musicPriority: true,
-        readReceipts: true,
-        serverBoost: true,
-    };
-}
+const { PRO_FEATURES, FREE_FEATURES, isAdmin, complimentarySubscription } = require('../services/subscription');
+const getProFeatures = () => ({ ...PRO_FEATURES });
+const getFreeFeatures = () => ({ ...FREE_FEATURES });
 
-function getFreeFeatures() {
-    return {
-        premiumBackgrounds: false,
-        premiumBadge: false,
-        uploadLimit: 10,
-        animatedAvatar: false,
-        profileBanner: false,
-        extendedBio: false,
-        hdScreenShare: false,
-        customEmoji: false,
-        musicPriority: false,
-        readReceipts: false,
-        serverBoost: false,
-    };
-}
-
-// Create Razorpay subscription for the user
 exports.createCheckout = async (req, res, next) => {
     try {
+        if (isAdmin(req.user)) {
+            return res.status(400).json({ message: 'Admins already have ServerChat Pro for free' });
+        }
         const planId = process.env.RAZORPAY_PLAN_ID;
         if (!planId) {
             return res.status(500).json({ message: 'Razorpay plan not configured. Set RAZORPAY_PLAN_ID in .env' });
@@ -161,6 +134,8 @@ exports.verifyPayment = async (req, res, next) => {
 // Get current subscription
 exports.getSubscription = async (req, res, next) => {
     try {
+        // Site admins: Pro for free, never expires, nothing to cancel
+        if (isAdmin(req.user)) return res.json({ subscription: complimentarySubscription() });
         const sub = await Subscription.findOne({ user: req.user._id });
         res.json({
             subscription: sub || { tier: 'free', status: 'inactive', features: getFreeFeatures() },

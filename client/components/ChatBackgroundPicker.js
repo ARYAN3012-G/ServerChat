@@ -1,5 +1,6 @@
 'use client';
 
+import { isProUser } from '../utils/chat';
 import { useState } from 'react';
 import { useSelector } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -31,7 +32,7 @@ const PREMIUM_BACKGROUNDS = [
 
 export default function ChatBackgroundPicker({ isOpen, onClose, currentBg, onSelectBackground }) {
     const { user } = useSelector(state => state.auth);
-    const isPro = user?.subscription?.tier === 'pro';
+    const isPro = isProUser(user);
 
     if (!isOpen) return null;
 

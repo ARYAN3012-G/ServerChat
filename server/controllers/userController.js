@@ -1,3 +1,9 @@
+const { hasPro, limitsFor, FREE_BACKGROUNDS, PREMIUM_BACKGROUNDS } = require('../services/subscription');
+
+function isHttpsUrl(value) {
+    if (typeof value !== 'string' || value.length > 1000) return false;
+    try { const u = new URL(value); return u.protocol === 'https:' && !/["'()\\\s]/.test(value); } catch { return false; }
+}
 const User = require('../models/User');
 const ActivityLog = require('../models/ActivityLog');
 const { uploadToCloudinary, deleteFromCloudinary } = require('../config/cloudinary');
@@ -5,15 +11,40 @@ const { uploadToCloudinary, deleteFromCloudinary } = require('../config/cloudina
 // Get user profile
 exports.getProfile = async (req, res, next) => {
     try {
-        const user = await User.findById(req.params.id)
-            .select('-sessions -blockedUsers')
-            .populate('friends', 'username avatar status lastSeen');
+        if (!require('mongoose').isValidObjectId(req.params.id)) return res.status(404).json({ message: 'User not found' });
+        // Your own profile: everything. Someone else's: public fields only (no email, phone, settings...)
+        const own = String(req.params.id) === String(req.user._id);
+        const query = User.findById(req.params.id);
+        if (own) query.select('-sessions -blockedUsers');
+        else query.select('username avatar banner accentColor bio customStatus status lastSeen role createdAt subscription.tier friends');
+        const user = await query.populate('friends', 'username avatar status lastSeen');
 
         if (!user) {
             return res.status(404).json({ message: 'User not found' });
         }
 
         res.json({ user });
+    } catch (error) {
+        next(error);
+    }
+};
+
+// Custom emoji from every server you are in (Pro: usable everywhere). Free users get an empty list.
+exports.getMyEmojis = async (req, res, next) => {
+    try {
+        if (!hasPro(req.user)) return res.json({ pro: false, emojis: [] });
+        const Server = require('../models/Server');
+        const servers = await Server.find({ 'members.user': req.user._id, 'emojis.0': { $exists: true } }, 'name emojis').lean();
+        const seen = new Set();
+        const emojis = [];
+        for (const sv of servers) {
+            for (const e of sv.emojis || []) {
+                if (seen.has(e.name)) continue;
+                seen.add(e.name);
+                emojis.push({ name: e.name, url: e.url, serverId: sv._id, serverName: sv.name });
+            }
+        }
+        res.json({ pro: true, emojis: emojis.slice(0, 300) });
     } catch (error) {
         next(error);
     }
@@ -35,12 +66,50 @@ exports.updateProfile = async (req, res, next) => {
             }
             updates.username = username;
         }
-        if (bio !== undefined) updates.bio = bio;
+        // Plan limits are enforced here, not only in the browser
+        const pro = hasPro(req.user);
+        const proOnly = (what) => res.status(403).json({ code: 'PRO_REQUIRED', message: `${what} requires ServerChat Pro` });
+        const current = req.user;
+
+        if (bio !== undefined) {
+            if (typeof bio !== 'string') return res.status(400).json({ message: 'Bio must be text' });
+            const max = limitsFor(req.user).bioChars;
+            if (bio.length > max) {
+                return res.status(400).json({ message: `Bio is too long (max ${max} characters)${pro ? '' : '. ServerChat Pro allows 500'}` });
+            }
+            updates.bio = bio;
+        }
         if (customStatus !== undefined) updates.customStatus = customStatus;
-        if (banner !== undefined) updates.banner = banner;
-        if (accentColor !== undefined) updates.accentColor = accentColor;
+
+        // Banner: Pro only, an https image URL (or '' to remove it, which anyone may do)
+        if (banner !== undefined && banner !== (current.banner || '')) {
+            if (banner === '' || banner === null) updates.banner = '';
+            else {
+                if (!pro) return proOnly('A profile banner');
+                if (!isHttpsUrl(banner)) return res.status(400).json({ message: 'Banner must be an https:// image URL' });
+                updates.banner = banner;
+            }
+        }
+        // Accent colour: Pro only, #rrggbb
+        if (accentColor !== undefined && accentColor !== (current.accentColor || '#6366f1')) {
+            if (!pro) return proOnly('A custom accent colour');
+            if (!/^#[0-9a-f]{6}$/i.test(String(accentColor))) return res.status(400).json({ message: 'Accent colour must look like #6366f1' });
+            updates.accentColor = accentColor;
+        }
         if (preferences !== undefined) {
-            updates.preferences = { ...req.user.preferences, ...preferences };
+            if (typeof preferences !== 'object' || preferences === null) return res.status(400).json({ message: 'Invalid preferences' });
+            const next = { ...(current.preferences?.toObject?.() || current.preferences || {}), ...preferences };
+            if (preferences.background !== undefined && preferences.background !== (current.preferences?.background || '')) {
+                const bg = String(preferences.background || '').trim();
+                if (bg && !FREE_BACKGROUNDS.includes(bg)) {
+                    if (PREMIUM_BACKGROUNDS.includes(bg)) { if (!pro) return proOnly('This background'); }
+                    else if (isHttpsUrl(bg)) { if (!pro) return proOnly('A custom background image'); }
+                    else return res.status(400).json({ message: 'Choose a preset or paste an https:// image URL' });
+                }
+                next.background = bg;
+            }
+            if (next.theme !== undefined && !['dark', 'light'].includes(next.theme)) next.theme = 'dark';
+            updates.preferences = next;
         }
         if (req.body.status) {
             updates.status = req.body.status;
@@ -74,7 +143,7 @@ exports.uploadAvatar = async (req, res, next) => {
         }
 
         // Feature Gate: Animated Avatars (GIFs) are Pro only
-        if (req.file.mimetype === 'image/gif' && req.user?.subscription?.tier !== 'pro') {
+        if (req.file.mimetype === 'image/gif' && !hasPro(req.user)) {
             const fs = require('fs');
             fs.unlink(req.file.path, () => {});
             return res.status(403).json({ message: 'Animated avatars require ServerChat Pro!' });

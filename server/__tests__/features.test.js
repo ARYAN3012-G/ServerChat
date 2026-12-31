@@ -416,7 +416,10 @@ describe('DMs', () => {
 
 describe('GIF search (GIPHY)', () => {
     const axios = require('axios');
-    afterEach(() => { delete process.env.GIPHY_API_KEY; jest.restoreAllMocks(); });
+    const original = process.env.GIPHY_API_KEY;   // a developer's .env may set one
+    beforeEach(() => { delete process.env.GIPHY_API_KEY; });
+    afterEach(() => { jest.restoreAllMocks(); });
+    afterAll(() => { if (original === undefined) delete process.env.GIPHY_API_KEY; else process.env.GIPHY_API_KEY = original; });
 
     test('without a key the API says it is not configured (no crash, no Tenor call)', async () => {
         const a = await makeUser();

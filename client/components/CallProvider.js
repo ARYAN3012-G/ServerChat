@@ -5,6 +5,7 @@ import { useSelector } from 'react-redux';
 import { connectSocket, getSocket } from '../services/socket';
 import CallModal from './CallModal';
 import IncomingCallOverlay from './IncomingCallOverlay';
+import { screenShareVideo } from '../utils/chat';
 
 const CallContext = createContext(null);
 
@@ -32,6 +33,8 @@ const ICE_SERVERS = {
 
 export default function CallProvider({ children }) {
     const { user, token } = useSelector((s) => s.auth);
+    const userRef = useRef(user);
+    useEffect(() => { userRef.current = user; }, [user]);
     const [incomingCall, setIncomingCall] = useState(null);
     const [activeCall, setActiveCall] = useState(null);
     const [callType, setCallType] = useState('voice');
@@ -236,7 +239,7 @@ export default function CallProvider({ children }) {
     const startScreenShare = useCallback(async () => {
         try {
             const screenStream = await navigator.mediaDevices.getDisplayMedia({
-                video: { cursor: 'always' },
+                video: screenShareVideo(userRef.current),   // HD (1080p/30) for Pro, 720p/15 otherwise
                 audio: true,
             });
             screenStreamRef.current = screenStream;

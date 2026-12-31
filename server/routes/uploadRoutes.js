@@ -1,4 +1,5 @@
 const express = require('express');
+const { hasPro } = require('../services/subscription');
 const router = express.Router();
 const { auth } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
@@ -15,7 +16,7 @@ router.post('/', auth, upload.single('file'), async (req, res, next) => {
         }
 
         // Feature Gate: File Upload Limit (Free = 10MB, Pro = 100MB)
-        const isPro = req.user?.subscription?.tier === 'pro';
+        const isPro = hasPro(req.user);
         const maxFileSize = isPro ? 100 * 1024 * 1024 : 10 * 1024 * 1024;
         
         if (req.file.size > maxFileSize) {

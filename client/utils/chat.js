@@ -43,3 +43,13 @@ export function toLocalInput(date) {
     const pad = (x) => String(x).padStart(2, '0');
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
+
+/** ServerChat Pro on the client (site admins always have it; the server enforces the real limits). */
+export const isProUser = (user) => user?.role === 'admin' || user?.subscription?.tier === 'pro';
+
+/** HD Screen Share: Pro 1080p / 30 fps, Free capped at 720p / 15 fps. */
+export function screenShareVideo(user) {
+    return isProUser(user)
+        ? { cursor: 'always', width: { ideal: 1920, max: 1920 }, height: { ideal: 1080, max: 1080 }, frameRate: { ideal: 30, max: 30 } }
+        : { cursor: 'always', width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 720 }, frameRate: { ideal: 15, max: 15 } };
+}

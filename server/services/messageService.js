@@ -11,6 +11,7 @@ const { emitToChannel, isDirect } = require('../utils/broadcast');
 const { audit } = require('./audit');
 const { getLinkPreview, firstUrl } = require('./linkPreview');
 const push = require('./push');
+const { hasPro } = require('./subscription');
 
 /**
  * Everything that happens when a message is sent, edited, deleted or voted on, in one place,
@@ -34,6 +35,32 @@ const EVERYONE_RE = /@(everyone|here)\b/;
 const populate = (query) => query
     .populate('sender', MESSAGE_FIELDS)
     .populate('replyTo', 'content sender');
+
+const EMOJI_TOKEN_RE = /:([a-z0-9_]{2,32}):/gi;
+
+/**
+ * Custom emoji everywhere (Pro): `:name:` tokens that are not this server's own emoji are looked up
+ * in every server the sender belongs to, and the matches are stored on the message, so they render
+ * in any server or DM. Free users can use a server's emoji only inside that server.
+ */
+async function resolveCrossServerEmojis(content, userId, serverId) {
+    if (!content || !content.includes(':')) return [];
+    const names = [...new Set([...content.matchAll(EMOJI_TOKEN_RE)].map(m => m[1].toLowerCase()))].slice(0, 20);
+    if (!names.length) return [];
+    const sender = await User.findById(userId, 'role subscription').lean();
+    if (!hasPro(sender)) return [];
+
+    const servers = await Server.find({ 'members.user': userId, 'emojis.name': { $in: names } }, 'emojis').lean();
+    const local = serverId ? servers.find(sv => String(sv._id) === String(serverId)) : null;
+    const localNames = new Set((local?.emojis || []).map(e => e.name));
+    const found = new Map();
+    for (const sv of servers) {
+        for (const e of sv.emojis || []) {
+            if (names.includes(e.name) && !localNames.has(e.name) && !found.has(e.name)) found.set(e.name, e.url);
+        }
+    }
+    return [...found].map(([name, url]) => ({ name, url }));
+}
 
 async function loadPopulated(id) {
     return populate(Message.findById(id));
@@ -138,6 +165,7 @@ async function createMessage(io, actor, input = {}) {
     const mentioned = await resolveMentions(content, channelId, actor.userId);
     const mentionEveryone = Boolean(content && EVERYONE_RE.test(content) &&
         (access.serverId ? atLeast(access.role, 'moderator') : true));
+    const emojis = isPoll ? [] : await resolveCrossServerEmojis(content, actor.userId, access.serverId);
 
     let created;
     try {
@@ -152,6 +180,7 @@ async function createMessage(io, actor, input = {}) {
             clientId,
             mentions: mentioned.map(u => u._id),
             mentionEveryone,
+            emojis: emojis.length ? emojis : undefined,
             poll,
         });
     } catch (error) {

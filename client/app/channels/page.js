@@ -42,7 +42,8 @@ import ZoomableImage from '../../components/chat/ZoomableImage';
 const CreatePollModal = dynamic(() => import('../../components/chat/CreatePollModal'), { ssr: false });
 const ScheduleModal = dynamic(() => import('../../components/chat/ScheduleModal'), { ssr: false });
 const EditHistoryModal = dynamic(() => import('../../components/chat/EditHistoryModal'), { ssr: false });
-import { atLeast, myServerRole, isTimedOut, thumbUrl, formatBytes } from '../../utils/chat';
+import { atLeast, myServerRole, isTimedOut, thumbUrl, formatBytes, isProUser } from '../../utils/chat';
+import useMyEmojis from '../../hooks/useMyEmojis';
 
 const MAX_UPLOAD_FREE = 10 * 1024 * 1024;
 const MAX_UPLOAD_PRO = 100 * 1024 * 1024;
@@ -716,7 +717,7 @@ export default function ChannelsPage() {
     const uploadFiles = async (fileList) => {
         const files = Array.from(fileList || []).slice(0, 5);
         if (!files.length || !currentChannel?._id) return;
-        const limit = user?.subscription?.tier === 'pro' ? MAX_UPLOAD_PRO : MAX_UPLOAD_FREE;
+        const limit = isProUser(user) ? MAX_UPLOAD_PRO : MAX_UPLOAD_FREE;
         for (const file of files) {
             if (file.size > limit) {
                 toast.error(`${file.name} is ${formatBytes(file.size)}; the limit is ${formatBytes(limit)}${limit === MAX_UPLOAD_FREE ? ' (100 MB with Pro)' : ''}`);
@@ -801,6 +802,10 @@ export default function ChannelsPage() {
     const roleAllowsPosting = !currentChannel?.postRole || atLeast(myRole, currentChannel.postRole);
     const canPost = roleAllowsPosting && !timedOut;
     const serverEmojis = currentServer?.emojis || [];
+    const isPro = isProUser(user);
+    // Pro: emoji from your other servers can be used here too
+    const myEmojis = useMyEmojis(isPro);
+    const otherEmojis = myEmojis.filter(e => !serverEmojis.some(se => se.name === e.name));
 
     // User status picker
     const [showStatusPicker, setShowStatusPicker] = useState(false);
@@ -1369,7 +1374,7 @@ export default function ChannelsPage() {
                                                 </span>
                                                 <span className="text-xs text-white/20 flex items-center gap-1.5">
                                                     {new Date(msg.createdAt || Date.now()).toLocaleString()}
-                                                    <DeliveryStatus message={msg} userId={user?._id} onRetry={retryMessage} onDiscard={discardFailedMessage} />
+                                                    <DeliveryStatus message={msg} userId={user?._id} onRetry={retryMessage} onDiscard={discardFailedMessage} showReaders={isPro} />
                                                 </span>
                                                 {msg.isEdited && (
                                                     <button onClick={() => setHistoryFor(msg._id)} className="text-xs text-white/20 hover:text-white/50 hover:underline" title="View edit history">(edited)</button>
@@ -1388,7 +1393,7 @@ export default function ChannelsPage() {
                                                 <>
                                                     {msg.type === 'poll'
                                                         ? <PollCard message={msg} userId={user?._id} onVote={canPost ? votePoll : undefined} />
-                                                        : <MessageContent content={msg.content} emojis={serverEmojis} me={user?.username} />}
+                                                        : <MessageContent content={msg.content} emojis={msg.emojis?.length ? [...serverEmojis, ...msg.emojis] : serverEmojis} me={user?.username} />}
                                                     {msg.linkPreview?.title && <LinkPreviewCard preview={msg.linkPreview} />}
                                                     {/* Game Challenge Card */}
                                                     {msg.gameChallenge?.game && (
@@ -1698,13 +1703,29 @@ export default function ChannelsPage() {
                                     <>
                                         <div className="fixed inset-0 z-40" onClick={() => setShowInputEmojiPicker(false)} />
                                         <div className="absolute bottom-16 left-0 sm:left-4 z-50 shadow-2xl max-w-[calc(100vw-1rem)]">
-                                            {serverEmojis.length > 0 && (
-                                                <div className="flex flex-wrap gap-1 p-2 mb-1 bg-dark-800 border border-white/10 rounded-lg max-w-[350px]">
-                                                    {serverEmojis.map(e => (
-                                                        <button key={e._id || e.name} onClick={() => { setMessageInput(prev => `${prev}:${e.name}: `); setShowInputEmojiPicker(false); }} title={`:${e.name}:`} className="p-1 rounded hover:bg-white/10">
-                                                            <img src={e.url} alt={e.name} className="w-6 h-6 object-contain" />
-                                                        </button>
-                                                    ))}
+                                            {(serverEmojis.length > 0 || otherEmojis.length > 0) && (
+                                                <div className="p-2 mb-1 bg-dark-800 border border-white/10 rounded-lg max-w-[350px] max-h-40 overflow-y-auto">
+                                                    {serverEmojis.length > 0 && (
+                                                        <div className="flex flex-wrap gap-1">
+                                                            {serverEmojis.map(e => (
+                                                                <button key={e._id || e.name} onClick={() => { setMessageInput(prev => `${prev}:${e.name}: `); setShowInputEmojiPicker(false); }} title={`:${e.name}:`} className="p-1 rounded hover:bg-white/10">
+                                                                    <img src={e.url} alt={e.name} className="w-6 h-6 object-contain" />
+                                                                </button>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                    {otherEmojis.length > 0 && (
+                                                        <>
+                                                            <p className="text-[10px] font-bold uppercase tracking-wider text-amber-400/70 mt-1.5 mb-1 px-1">From your other servers · Pro</p>
+                                                            <div className="flex flex-wrap gap-1">
+                                                                {otherEmojis.map(e => (
+                                                                    <button key={`${e.serverId}-${e.name}`} onClick={() => { setMessageInput(prev => `${prev}:${e.name}: `); setShowInputEmojiPicker(false); }} title={`:${e.name}: · ${e.serverName}`} className="p-1 rounded hover:bg-white/10">
+                                                                        <img src={e.url} alt={e.name} className="w-6 h-6 object-contain" />
+                                                                    </button>
+                                                                ))}
+                                                            </div>
+                                                        </>
+                                                    )}
                                                 </div>
                                             )}
                                             <EmojiPicker onEmojiClick={onEmojiClick} theme="dark" emojiStyle={EmojiStyle.NATIVE} width="min(350px, calc(100vw - 1rem))" height={400} />

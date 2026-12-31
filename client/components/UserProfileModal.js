@@ -1,5 +1,6 @@
 'use client';
 
+import { isProUser } from '../utils/chat';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -106,6 +107,7 @@ export default function UserProfileModal({ userId, onClose, onVoiceCall, onVideo
     const statusText = profile ? getStatusText(profile.customStatus) : null;
     const friends = profile ? getFriends(profile.friends) : [];
 
+    const profilePro = isProUser(profile);
     return (
         <AnimatePresence>
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
@@ -114,10 +116,11 @@ export default function UserProfileModal({ userId, onClose, onVoiceCall, onVideo
                     className="bg-[#111427] border border-white/10 rounded-2xl w-full max-w-[360px] mx-4 overflow-hidden shadow-2xl" onClick={(e) => e.stopPropagation()}>
 
                     {/* Banner */}
-                    <div className="h-24 relative" style={{ 
-                        backgroundColor: profile?.accentColor || '#6366f1', 
-                        backgroundImage: profile?.banner ? `url(${profile.banner})` : undefined, 
-                        backgroundSize: 'cover', backgroundPosition: 'center' 
+                    <div className="h-24 relative" style={{
+                        // Banner image and accent colour are Pro features: shown while the owner has Pro
+                        backgroundColor: (profilePro && profile?.accentColor) || '#6366f1',
+                        backgroundImage: profilePro && typeof profile?.banner === 'string' && /^https:\/\/[^"'()\s\\]+$/.test(profile.banner) ? `url("${profile.banner}")` : undefined,
+                        backgroundSize: 'cover', backgroundPosition: 'center'
                     }}>
                         <button onClick={onClose} className="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/30 flex items-center justify-center text-white/70 hover:text-white transition-colors">
                             <FiX className="w-4 h-4" />
@@ -136,7 +139,7 @@ export default function UserProfileModal({ userId, onClose, onVoiceCall, onVideo
                         <div className="relative">
                             {/* Avatar */}
                             <div className="absolute -top-10 left-5">
-                                <div className="w-20 h-20 rounded-full border-[6px] border-[#111427] flex items-center justify-center text-3xl font-bold" style={{ backgroundColor: profile?.accentColor || '#6366f1' }}>
+                                <div className="w-20 h-20 rounded-full border-[6px] border-[#111427] flex items-center justify-center text-3xl font-bold" style={{ backgroundColor: (profilePro && profile?.accentColor) || '#6366f1' }}>
                                     {profile?.avatar?.url ? (
                                         <img src={profile.avatar.url} alt="" className="w-full h-full rounded-full object-cover" />
                                     ) : profile?.avatar?.prebuilt ? (

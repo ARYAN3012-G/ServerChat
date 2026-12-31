@@ -4,6 +4,7 @@ import { createContext, useContext, useState, useRef, useCallback, useEffect } f
 import { useSelector } from 'react-redux';
 import { getSocket } from '../services/socket';
 import toast from 'react-hot-toast';
+import { screenShareVideo } from '../utils/chat';
 
 const VoiceContext = createContext(null);
 
@@ -45,6 +46,8 @@ export default function VoiceProvider({ children }) {
     // Use a ref for user._id to avoid stale closures in socket handlers
     const userIdRef = useRef(null);
     const user = useSelector(state => state.auth.user);
+    const userRef = useRef(user);
+    useEffect(() => { userRef.current = user; }, [user]);
 
     useEffect(() => {
         if (user?._id) {
@@ -444,7 +447,7 @@ export default function VoiceProvider({ children }) {
                 toast.error('Screen sharing not supported on this browser.');
                 return;
             }
-            const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+            const stream = await navigator.mediaDevices.getDisplayMedia({ video: screenShareVideo(userRef.current), audio: true });   // HD for Pro
             const screenTrack = stream.getVideoTracks()[0];
             screenTrackRef.current = screenTrack;
             setLocalScreenStream(stream);

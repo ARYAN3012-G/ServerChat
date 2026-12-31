@@ -1,3 +1,11 @@
+const { limitsFor } = require('../services/subscription');
+
+/** Server Boost: the member limit depends on the owner's plan (Pro 500, Free 100). */
+async function memberLimit(server) {
+    const User = require('../models/User');
+    const owner = await User.findById(server.owner, 'role subscription').lean();
+    return limitsFor(owner).serverMembers;
+}
 const Server = require('../models/Server');
 const Channel = require('../models/Channel');
 const JoinRequest = require('../models/JoinRequest');
@@ -150,9 +158,10 @@ exports.joinServer = async (req, res, next) => {
             return res.status(400).json({ message: 'You are already a member of this server', alreadyMember: true, serverId: server._id });
         }
 
-        // Check if server is full
-        if (server.memberCount >= server.maxMembers) {
-            return res.status(400).json({ message: 'Server is full' });
+        // Check if server is full (Server Boost: 500 members when the owner has Pro, 100 otherwise)
+        const limit = await memberLimit(server);
+        if (server.memberCount >= limit) {
+            return res.status(400).json({ code: 'SERVER_FULL', message: `This server is full (${limit} members)` });
         }
 
         // ── PRIVATE SERVER: create join request instead of adding directly ──
@@ -605,9 +614,10 @@ exports.approveJoinRequest = async (req, res, next) => {
             return res.json({ message: 'User is already a member' });
         }
 
-        // Check server capacity
-        if (server.memberCount >= server.maxMembers) {
-            return res.status(400).json({ message: 'Server is full' });
+        // Check server capacity (Server Boost)
+        const limit = await memberLimit(server);
+        if (server.memberCount >= limit) {
+            return res.status(400).json({ code: 'SERVER_FULL', message: `This server is full (${limit} members)` });
         }
 
         // Add member

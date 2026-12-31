@@ -1,5 +1,6 @@
 'use client';
 
+import { isProUser } from '../utils/chat';
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { useSelector } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -16,7 +17,7 @@ export default function VoiceRecorder({ onSend, onCancel }) {
     const timerRef = useRef(null);
 
     const { user } = useSelector(state => state.auth);
-    const isPro = user?.subscription?.tier === 'pro';
+    const isPro = isProUser(user);
     const MAX_SECONDS = isPro ? 300 : 60; // 5 mins for Pro, 60s for Free
 
     const startRecording = useCallback(async () => {

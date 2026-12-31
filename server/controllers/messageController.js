@@ -3,6 +3,9 @@ const Message = require('../models/Message');
 const { canAccess, memberChannelIds } = require('../middleware/channelAccess');
 const { getIO } = require('../sockets');
 const service = require('../services/messageService');
+const ReadState = require('../models/ReadState');
+const User = require('../models/User');
+const { hasPro } = require('../services/subscription');
 
 const STATUS = { INVALID: 400, FORBIDDEN: 403, TIMED_OUT: 403, NOT_FOUND: 404, CLOSED: 409, SLOW_MODE: 429, RATE_LIMITED: 429 };
 const actorOf = (req) => ({ userId: String(req.user._id), username: req.user.username, role: req.user.role });
@@ -169,6 +172,43 @@ exports.getEditHistory = handle(async (req, res) => {
         current: { content: message.content, editedAt: message.editedAt || message.createdAt },
         history: (message.editHistory || []).slice().reverse(),   // newest first
     });
+});
+
+// Read receipts (Pro): who has read one of your messages, and when.
+// A reader is anyone whose read marker for the channel is at or past the message, or who marked it read.
+exports.getReaders = handle(async (req, res) => {
+    const { messageId } = req.params;
+    if (!mongoose.isValidObjectId(messageId)) return res.status(400).json({ message: 'Invalid message id' });
+    if (!hasPro(req.user)) {
+        return res.status(403).json({ code: 'PRO_REQUIRED', message: 'Seeing who read your messages requires ServerChat Pro' });
+    }
+    const message = await Message.findById(messageId).select('channel sender createdAt readBy isDeleted').lean();
+    if (!message || message.isDeleted) return res.status(404).json({ message: 'Message not found' });
+    if (String(message.sender) !== String(req.user._id)) {
+        return res.status(403).json({ message: 'You can only see who read your own messages' });
+    }
+    if (!(await canAccess(req.user, message.channel, 'read'))) {
+        return res.status(403).json({ message: 'You do not have access to this channel.' });
+    }
+
+    const readAt = new Map();
+    for (const r of message.readBy || []) if (r.user) readAt.set(String(r.user), r.readAt || message.createdAt);
+    const states = await ReadState.find({ channel: message.channel, lastReadAt: { $gte: message.createdAt } })
+        .select('user lastReadAt').limit(500).lean();
+    for (const st of states) {
+        const id = String(st.user);
+        if (!readAt.has(id)) readAt.set(id, st.lastReadAt);
+    }
+    readAt.delete(String(req.user._id));
+
+    // Only people who can still read the channel
+    const users = await User.find({ _id: { $in: [...readAt.keys()] } }).select('username avatar role').limit(500).lean();
+    const readers = [];
+    for (const u of users) {
+        if (await canAccess(u, message.channel, 'read')) readers.push({ _id: u._id, username: u.username, avatar: u.avatar, readAt: readAt.get(String(u._id)) });
+    }
+    readers.sort((a, b) => new Date(a.readAt) - new Date(b.readAt));
+    res.json({ readers });
 });
 
 // Delete a message (own, or any as a server moderator)

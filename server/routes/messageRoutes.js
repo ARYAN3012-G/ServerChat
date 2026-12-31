@@ -13,6 +13,7 @@ router.post('/channel/:channelId/read', auth, messageController.markChannelRead)
 router.get('/thread/:messageId', auth, messageController.getThread);
 router.get('/pinned/:channelId', auth, requireChannelAccess('read'), messageController.getPinnedMessages);
 router.get('/:messageId/history', auth, messageController.getEditHistory);
+router.get('/:messageId/readers', auth, messageController.getReaders);
 router.put('/:messageId', auth, messageLimiter, messageController.editMessage);
 router.delete('/:messageId', auth, messageController.deleteMessage);
 router.post('/:messageId/react', auth, messageLimiter, messageController.toggleReaction);

@@ -86,6 +86,11 @@ const messageSchema = new mongoose.Schema({
     // @mentions resolved at send time (only users who can read the channel)
     mentions: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
     mentionEveryone: { type: Boolean, default: false },
+    // Custom emoji from the sender's other servers (Pro), so they render anywhere
+    emojis: {
+        type: [{ _id: false, name: { type: String, maxlength: 32 }, url: { type: String, maxlength: 500 } }],
+        default: undefined,
+    },
     // Open Graph card for the first link in the message (filled in after sending)
     linkPreview: {
         url: String,
