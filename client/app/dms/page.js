@@ -9,6 +9,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import { setMessages, addMessage, setViewingChannel } from '../../redux/chatSlice';
 import DeliveryStatus from '../../components/chat/DeliveryStatus';
 import MessageContent from '../../components/chat/MessageContent';
+import ZoomableImage from '../../components/chat/ZoomableImage';
 import { useAuth } from '../../hooks/useAuth';
 import { useSocket } from '../../hooks/useSocket';
 import { useCall } from '../../components/CallProvider';
@@ -537,7 +538,7 @@ export default function DMsPage() {
                                                             return (
                                                             <div key={ai} className="max-w-xs rounded-lg overflow-hidden border border-white/10 bg-black/20">
                                                                 {isImage ? (
-                                                                    <img src={att.url} alt={att.name} className="w-full h-auto object-cover max-h-60 cursor-pointer" onClick={() => window.open(att.url, '_blank')} />
+                                                                    <ZoomableImage src={att.url} alt={att.name || 'Image'} className="w-full h-auto object-cover max-h-60" />
                                                                 ) : isVideo ? (
                                                                     <video src={att.url} controls className="w-full h-auto max-h-60" />
                                                                 ) : isAudio ? (

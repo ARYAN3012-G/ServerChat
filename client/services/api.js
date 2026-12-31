@@ -23,6 +23,37 @@ api.interceptors.request.use(
     (error) => Promise.reject(error)
 );
 
+// One refresh at a time: parallel 401s (and the socket) share the same request
+let refreshPromise = null;
+export function refreshAccessToken() {
+    if (!refreshPromise) {
+        refreshPromise = (async () => {
+            const refreshToken = localStorage.getItem('refreshToken');
+            if (!refreshToken) throw Object.assign(new Error('No refresh token'), { fatal: true });
+            try {
+                const { data } = await axios.post(`${API_URL}/api/auth/refresh-token`, { refreshToken });
+                localStorage.setItem('token', data.accessToken);
+                localStorage.setItem('refreshToken', data.refreshToken);
+                return data.accessToken;
+            } catch (e) {
+                // Only a rejected refresh token means "logged out"; a network error or a sleeping server does not
+                if (e.response && [400, 401, 403].includes(e.response.status)) e.fatal = true;
+                throw e;
+            }
+        })().finally(() => { refreshPromise = null; });
+    }
+    return refreshPromise;
+}
+
+export function forceLogout() {
+    localStorage.removeItem('token');
+    localStorage.removeItem('refreshToken');
+    // Only redirect if NOT already on the login page (prevents OAuth token processing interruption)
+    if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
+        window.location.href = '/login';
+    }
+}
+
 // Response interceptor - handle token refresh
 api.interceptors.response.use(
     (response) => response,
@@ -31,24 +62,12 @@ api.interceptors.response.use(
 
         if (error.response?.status === 401 && !originalRequest._retry) {
             originalRequest._retry = true;
-
             try {
-                const refreshToken = localStorage.getItem('refreshToken');
-                if (!refreshToken) throw new Error('No refresh token');
-
-                const { data } = await axios.post(`${API_URL}/api/auth/refresh-token`, { refreshToken });
-                localStorage.setItem('token', data.accessToken);
-                localStorage.setItem('refreshToken', data.refreshToken);
-
-                originalRequest.headers.Authorization = `Bearer ${data.accessToken}`;
+                const accessToken = await refreshAccessToken();
+                originalRequest.headers.Authorization = `Bearer ${accessToken}`;
                 return api(originalRequest);
             } catch (refreshError) {
-                localStorage.removeItem('token');
-                localStorage.removeItem('refreshToken');
-                // Only redirect if NOT already on the login page (prevents OAuth token processing interruption)
-                if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
-                    window.location.href = '/login';
-                }
+                if (refreshError.fatal) forceLogout();
                 return Promise.reject(refreshError);
             }
         }

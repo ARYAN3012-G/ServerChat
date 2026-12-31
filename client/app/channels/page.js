@@ -38,6 +38,7 @@ import PollCard from '../../components/chat/PollCard';
 import DeliveryStatus from '../../components/chat/DeliveryStatus';
 import { ReminderMenu } from '../../components/chat/ScheduleModal';
 import ComposerTools from '../../components/chat/ComposerTools';
+import ZoomableImage from '../../components/chat/ZoomableImage';
 const CreatePollModal = dynamic(() => import('../../components/chat/CreatePollModal'), { ssr: false });
 const ScheduleModal = dynamic(() => import('../../components/chat/ScheduleModal'), { ssr: false });
 const EditHistoryModal = dynamic(() => import('../../components/chat/EditHistoryModal'), { ssr: false });
@@ -1444,7 +1445,7 @@ export default function ChannelsPage() {
                                                                 {att.type?.startsWith('audio/') ? (
                                                                         <AudioPlayer src={att.url} isMine={msg.sender?._id === user?._id} />
                                                                     ) : att.type?.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp)(\?|$)/i.test(att.url || '') ? (
-                                                                        <a href={att.url} target="_blank" rel="noopener noreferrer"><img src={thumbUrl(att.url)} alt={att.name || 'Image'} loading="lazy" className="w-full h-auto object-cover max-h-60" /></a>
+                                                                        <ZoomableImage src={thumbUrl(att.url)} full={att.url} alt={att.name || 'Image'} className="w-full h-auto object-cover max-h-60" />
                                                                     ) : att.type?.startsWith('video/') || /\.(mp4|webm|mov)(\?|$)/i.test(att.url || '') ? (
                                                                         <video src={att.url} controls className="w-full h-auto max-h-60" />
                                                                     ) : (
